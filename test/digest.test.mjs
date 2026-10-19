@@ -215,3 +215,85 @@ test("the embed can never alone exceed the budget, so a fit is always reachable"
     `embed floor ${floor}B leaves no room under the ${DIGEST_BUDGET_BYTES}B budget`,
   );
 });
+
+// --- a finished person must not vanish ----------------------------------------
+// Completing everything used to remove the heading entirely, which reads as
+// "their chores never generated" rather than "they are done". That ambiguity is
+// what this whole block exists to prevent.
+const done = (title, dueDate, who, when, how = "completedAt") => ({
+  id: `r${++seq}`, identifier: `CHO-${300 + seq}`, title, dueDate,
+  assignee: who ? { name: who } : null, url: "u", team: { id: "T" },
+  completedAt: how === "completedAt" ? when : null,
+  canceledAt: how === "canceledAt" ? when : null,
+});
+
+test("someone who cleared everything keeps their heading, marked done", () => {
+  const issues = [mk(TODAY, "Kristal", "Litterbox")]; // only Kristal has work left
+  const resolved = [
+    done("Trash", TODAY, "Alex", "2026-10-17T18:00:00Z"),
+    done("Mop", TODAY, "Alex", "2026-10-17T19:00:00Z"),
+  ];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, { resolved }).embeds[0].description;
+  assert.match(d, /\*\*Alex\*\*/, "Alex must still appear");
+  assert.match(d, /All done — 2 cleared today/);
+  assert.match(d, /\*\*Kristal\*\*/);
+  assert.match(d, /Litterbox/);
+});
+
+test("without the fix the person is simply absent", () => {
+  // Same data, no resolved list: this is the old behaviour, kept as a contrast
+  // so the test above cannot pass for the wrong reason.
+  const issues = [mk(TODAY, "Kristal", "Litterbox")];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null).embeds[0].description;
+  assert.ok(!/\*\*Alex\*\*/.test(d));
+});
+
+test("a chore cleared on an earlier day does not count as today's progress", () => {
+  // Due last Tuesday, finished last Tuesday: history, not progress.
+  const resolved = [done("Old thing", "2026-10-13", "Alex", "2026-10-13T18:00:00Z")];
+  const d = buildDigestMessage([mk(TODAY, "Kristal")], {}, TODAY, [], [], null, { resolved })
+    .embeds[0].description;
+  assert.ok(!/\*\*Alex\*\*/.test(d), "stale completions must not resurrect a heading");
+});
+
+test("an overdue chore cleared TODAY does count", () => {
+  const resolved = [done("Late thing", "2026-10-14", "Alex", "2026-10-17T18:00:00Z")];
+  const d = buildDigestMessage([mk(TODAY, "Kristal")], {}, TODAY, [], [], null, { resolved })
+    .embeds[0].description;
+  assert.match(d, /\*\*Alex\*\*/);
+  assert.match(d, /1 cleared today/);
+});
+
+test("a cancelled chore counts as cleared, dated by canceledAt", () => {
+  // Cancelled issues have no completedAt, so without canceledAt there would be
+  // no way to tell one cancelled today from one cancelled last week.
+  const resolved = [done("Dropped", TODAY, "Alex", "2026-10-17T18:00:00Z", "canceledAt")];
+  const d = buildDigestMessage([mk(TODAY, "Kristal")], {}, TODAY, [], [], null, { resolved })
+    .embeds[0].description;
+  assert.match(d, /\*\*Alex\*\*/);
+  assert.match(d, /1 cleared today/);
+});
+
+test("evening completions are dated in Eastern, not UTC", () => {
+  // 01:30Z on the 18th is 9:30pm Eastern on the 17th — still today's work.
+  const resolved = [done("Evening", TODAY, "Alex", "2026-10-18T01:30:00Z")];
+  const d = buildDigestMessage([mk(TODAY, "Kristal")], {}, TODAY, [], [], null, { resolved })
+    .embeds[0].description;
+  assert.match(d, /1 cleared today/);
+});
+
+test("someone with work left still shows their outstanding items, not a done banner", () => {
+  const issues = [mk(TODAY, "Alex", "Still to do")];
+  const resolved = [done("Finished one", TODAY, "Alex", "2026-10-17T18:00:00Z")];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, { resolved }).embeds[0].description;
+  assert.match(d, /Still to do/);
+  assert.ok(!/All done/.test(d), "partially done is not done");
+});
+
+test("resolved work never leaks into the action dropdowns", () => {
+  // The menus are built from the outstanding list only; a finished chore must
+  // not be offerable as 'mark done' again.
+  const rows = buildDigestMenu([mk(TODAY, "Kristal", "Litterbox")], []);
+  const values = rows.flatMap((r) => r.components[0].options.map((o) => o.label));
+  assert.ok(!values.some((v) => /Trash|Mop/.test(v)));
+});

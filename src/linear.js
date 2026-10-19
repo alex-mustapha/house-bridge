@@ -488,6 +488,42 @@ export async function fetchRecentCompleted(env, teamId, { days = 14, first = 50 
   );
 }
 
+// Chores that WERE on the board and are now resolved, for the window
+// [from, to]. The digest needs these because a person who finishes everything
+// otherwise vanishes from it entirely — and a missing section looks exactly
+// like "their chores never generated", which is alarming rather than reassuring.
+//
+// `canceledAt` is selected alongside `completedAt`: a cancelled chore has no
+// completion timestamp, and without it there is no way to tell a chore cleared
+// today from one cleared last week.
+export async function fetchResolvedDueBy(env, from, to) {
+  const query = `
+    query ResolvedDue {
+      issues(
+        first: 100
+        filter: {
+          dueDate: { gte: "${from}", lte: "${to}" }
+          state: { type: { in: ["completed", "canceled"] } }
+        }
+      ) {
+        nodes {
+          id
+          identifier
+          title
+          dueDate
+          completedAt
+          canceledAt
+          url
+          assignee { name }
+          team { id key }
+          project { name }
+        }
+      }
+    }`;
+  const data = await linearQuery(env, query);
+  return data.issues?.nodes || [];
+}
+
 // True if the team still has any active issue due on or before `onOrBefore`.
 // Used to detect when completing a chore clears the day's plate.
 export async function anyOpenDueByTeam(env, teamId, onOrBefore) {

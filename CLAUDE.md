@@ -134,6 +134,22 @@ Markers that protect manual intent (labels on the generated chore, not the templ
 - `opposite:` is re-checked on every run, not just at generation — the pairing is decided once at
   creation and anything moving either side afterwards used to break it silently.
 
+Digest: a finished person must NOT disappear
+- Completing everything used to remove that person's heading from the digest entirely, because
+  `fetchDueIssues` excludes resolved work. A missing section reads as "their chores never
+  generated" — which is alarming — rather than "they are done". `buildDigestMessage` now takes
+  `opts.resolved` and keeps the heading with a **✅ All done** line.
+- "On today's board" means **due today, or overdue and cleared today** (`clearedTodayMap`). A chore
+  due last Tuesday and finished last Tuesday is history, not progress, and must not inflate the
+  count. Cancellations are dated by `canceledAt`, since they never get a `completedAt`.
+- The resolved lookup is wrapped in a `.catch` that returns `[]`, so a failure renders an
+  IDENTICAL digest. `/digest?dry=1` reports `resolvedCount` and `clearedToday` for exactly that
+  reason — without them there is no way to tell "nobody finished anything" from "the query broke".
+- When BOTH people finish everything the digest goes `empty` and the all-clear banner replaces the
+  whole thing, so the per-person done sections only appear when someone else still has work.
+- A partially-done person deliberately shows their remaining items and NO done banner. Half done
+  is not done.
+
 Weekly recap:
 - Covers the **finished week ending yesterday**, not a window including today — every day is
   final, so "not completed" unambiguously means missed. It stays **weekly**, unconditionally —

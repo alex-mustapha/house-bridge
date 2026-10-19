@@ -17,6 +17,7 @@ import {
   buildStatsEmbed,
   buildDigestMenu,
   buildAllClearMessage,
+  clearedTodayMap,
   digestBytes,
   fitDigestPayload,
   DIGEST_BUDGET_BYTES,
@@ -31,6 +32,7 @@ import { gatherInsights, parseTargetSplit } from "./insights.js";
 import { buildInsightsPost } from "./insightspost.js";
 import {
   fetchDueIssues,
+  fetchResolvedDueBy,
   fetchActiveIssueCount,
   fetchActiveBreakdown,
   anyOpenDueByTeam,
@@ -382,6 +384,8 @@ async function handleRequest(request, env, ctx) {
         const report = {
           empty: built.empty,
           counts: { count: built.count, shown: built.shown, actionable: built.actionable },
+          resolvedCount: built.resolvedCount ?? null,
+          clearedToday: built.clearedToday ?? null,
           contentLen: built.withMenu?.content?.length ?? null,
           embedLen: built.withMenu?.embeds?.[0]?.description?.length ?? null,
           rowCount: rows.length,
@@ -1213,6 +1217,15 @@ async function buildDigestPayload(env) {
   const mentions = parseMentions(env.DISCORD_MENTIONS);
   const anytime = await anytimePool(env, 2);
 
+  // Chores already cleared, so a person who finished everything keeps their
+  // heading instead of disappearing from the digest. Two weeks back is enough
+  // to catch an overdue item cleared today; buildDigestMessage decides which of
+  // these actually counted toward today's board.
+  const resolved = await fetchResolvedDueBy(env, ymdMinus(today, 14), today).catch((e) => {
+    console.error("resolved-chore lookup failed:", e.message);
+    return [];
+  });
+
   // The dropdown stays scoped to what's actionable now — today, past due, and
   // any unassigned chore (claimable ahead of time). A select caps at 25
   // options, so feeding it a full week would push the chores you actually need
@@ -1239,7 +1252,7 @@ async function buildDigestPayload(env) {
   let level = null;
   let withMenu = null;
   for (const lvl of LEVELS) {
-    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, lvl);
+    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved });
     withMenu = { ...msg, components };
     level = lvl.label;
     if (digestBytes(withMenu) <= DIGEST_BUDGET_BYTES) break;
@@ -1255,6 +1268,11 @@ async function buildDigestPayload(env) {
     count: all.length,
     shown: shown.length,
     actionable: actionable.length,
+    // Exposed so a dry run can tell "nobody finished anything" from "the
+    // resolved lookup failed and was swallowed by its catch" — the digest
+    // renders identically either way.
+    resolvedCount: resolved.length,
+    clearedToday: Object.fromEntries(clearedTodayMap(resolved, today)),
     level,
     bytes: fitted.bytes,
     droppedRows: fitted.dropped,

@@ -97,7 +97,7 @@ export function buildDigestMessage(
   unassignedSoon = [],
   anytime = [],
   marks = null,
-  { includeAnytime = true, includeUpcoming = true } = {},
+  { includeAnytime = true, includeUpcoming = true, resolved = [] } = {},
 ) {
   // Person-first: everything one person owns sits under their own heading, with
   // their past-due work called out above what's due today. A single flat
@@ -117,9 +117,20 @@ export function buildDigestMessage(
     else b.todayish.push(i); // today, or undated
   }
 
+  // Who CLEARED something that was on today's board. Without this, finishing
+  // your chores removes your heading from the digest altogether — and a missing
+  // section reads as "their chores never generated", not as "they are done".
+  // That ambiguity is the whole reason this exists.
+  //
+  // "On today's board" means due today, or overdue and cleared today. A chore
+  // due last Tuesday and finished last Tuesday is history, not progress, so it
+  // must not inflate the count.
+  const clearedToday = clearedTodayMap(resolved, today);
+
   // Deterministic order, with Unassigned last so it reads as a footer rather
-  // than a person.
-  const names = [...groups.keys()].sort((a, b) =>
+  // than a person. People who cleared everything are included even though they
+  // have no outstanding items, which is the point.
+  const names = [...new Set([...groups.keys(), ...clearedToday.keys()])].sort((a, b) =>
     a === "Unassigned" ? 1 : b === "Unassigned" ? -1 : a.localeCompare(b),
   );
 
@@ -132,8 +143,22 @@ export function buildDigestMessage(
 
   const sections = [];
   for (const name of names) {
-    const { overdue, todayish, week } = groups.get(name);
-    if (!overdue.length && !todayish.length && !week.length) continue;
+    const { overdue, todayish, week } = groups.get(name) || {
+      overdue: [],
+      todayish: [],
+      week: [],
+    };
+    const cleared = clearedToday.get(name) || 0;
+    if (!overdue.length && !todayish.length && !week.length) {
+      // Nothing outstanding. Keep the heading if they actually finished
+      // something, so "done" is visibly different from "absent".
+      if (!cleared) continue;
+      sections.push(
+        `**${name}**
+✅ *All done — ${cleared} cleared today*`,
+      );
+      continue;
+    }
     const parts = [`**${name}**`];
     if (overdue.length) {
       const od = [...overdue]
@@ -258,6 +283,42 @@ function daysBetween(from, to) {
     return Date.UTC(y, m - 1, d);
   };
   return Math.round((ms(to) - ms(from)) / 86_400_000);
+}
+
+// Who cleared something that was on TODAY's board, by name.
+//
+// "On today's board" means due today, or overdue and cleared today. A chore due
+// last Tuesday and finished last Tuesday is history, not progress, and must not
+// inflate the count. Exported so the digest's dry run reports the same number
+// the renderer used instead of reimplementing the rule.
+export function clearedTodayMap(resolved, today) {
+  const out = new Map();
+  for (const i of resolved || []) {
+    const who = i.assignee?.name || "Unassigned";
+    const when = i.completedAt || i.canceledAt;
+    const onBoard =
+      i.dueDate === today || (i.dueDate < today && when && localYmd(when) === today);
+    if (!onBoard) continue;
+    out.set(who, (out.get(who) || 0) + 1);
+  }
+  return out;
+}
+
+// The Eastern calendar day of a timestamp. Defined here rather than imported
+// from recurring.js to keep this module free of that dependency, but it must
+// stay the same convention as `localDate` there: an evening completion belongs
+// to the day it felt like locally, not to the next UTC day.
+function localYmd(iso) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return null;
+  }
 }
 
 // "2026-07-06" -> "Mon Jul 6"
