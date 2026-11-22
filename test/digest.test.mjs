@@ -341,6 +341,29 @@ test("it still shows the date it was actually due", () => {
   assert.match(d, /Prep for Cooper\]\([^)]*\) — due Fri Oct 16/);
 });
 
+test("grace tapers: it says how much slack is left", () => {
+  // Without this the last graced day looks identical to the first, and the
+  // chore just snaps to "N days late" the next morning. Grace should taper.
+  const g = graceMap([["Thing", 3]]);
+  const at = (due) =>
+    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { graceByTitle: g })
+      .embeds[0].description;
+  assert.match(at("2026-10-16"), /3 days of grace left/, "1 day late of 3");
+  assert.match(at("2026-10-15"), /2 days of grace left/, "2 days late of 3");
+  assert.match(at("2026-10-14"), /last day of grace/, "3 days late of 3 is the last day");
+  assert.match(at("2026-10-13"), /4 days late/, "4 days late is simply past due");
+});
+
+test("a graced chore is visually marked, an ordinary one is not", () => {
+  const d = buildDigestMessage(
+    [mk("2026-10-16", "Alex", "Graced"), mk(TODAY, "Alex", "Ordinary")],
+    {}, TODAY, [], [], null, { graceByTitle: graceMap([["Graced", 2]]) },
+  ).embeds[0].description;
+  const lines = d.split("\n");
+  assert.match(lines.find((l) => l.includes("Graced")), /⏳/);
+  assert.ok(!/⏳/.test(lines.find((l) => l.includes("Ordinary"))), "only graced items get the glyph");
+});
+
 test("grace: N gives N usable days, and the day after is past due", () => {
   const g = graceMap([["Thing", 2]]);
   const at = (due) =>

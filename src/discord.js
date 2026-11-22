@@ -121,14 +121,15 @@ export function buildDigestMessage(
   // teaches you to ignore the section. The chore still appears, still carries
   // its real due date, and the stats still count it late from that date; only
   // which bucket it sits in changes.
-  const graced = new Set();
+  const graced = new Map(); // issue id -> days of grace remaining
   for (const i of issues) {
     const b = bucket(i.assignee?.name || "Unassigned");
     if (i.dueDate && i.dueDate < today) {
       const slack = graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+      const late = daysBetween(i.dueDate, today);
       // `<=` so `grace: 2` really does give two usable days.
-      if (slack && daysBetween(i.dueDate, today) <= slack) {
-        graced.add(i.id);
+      if (slack && late <= slack) {
+        graced.set(i.id, slack - late + 1); // days left INCLUDING today
         b.todayish.push(i);
       } else {
         b.overdue.push(i);
@@ -197,10 +198,17 @@ export function buildDigestMessage(
       if (overdue.length || week.length) parts.push("📅 *Today*");
       parts.push(
         ...todayish.map((i) => {
-          // A graced chore shows the date it was actually due, so "within its
-          // grace" never reads as "due today".
-          const due = graced.has(i.id) ? ` — due ${fmtDue(i.dueDate)}` : "";
-          return `• [${i.title}](${i.url})${due}${mk(i)}`;
+          const left = graced.get(i.id);
+          if (!left) return `• [${i.title}](${i.url})${mk(i)}`;
+          // A graced chore is NOT due today, so it says the date it was really
+          // due. It also says how much slack is left, because otherwise the last
+          // graced day looks identical to the first and the chore simply snaps
+          // to "4 days late" the next morning. Grace should taper, not cliff.
+          const note =
+            left === 1 ? "last day of grace" : `${left} days of grace left`;
+          return (
+            `• ⏳ [${i.title}](${i.url}) — due ${fmtDue(i.dueDate)} · ${note}${mk(i)}`
+          );
         }),
       );
     }

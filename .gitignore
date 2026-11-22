@@ -3,3 +3,11 @@ node_modules/
 .wrangler/
 dist/
 *.log
+
+# Never commit credentials. CLOUDFLARE_API_TOKEN belongs in the shell
+# environment, not in the repo, but ignore these so a stray file cannot be
+# committed by accident.
+.env
+.env.*
+!.env.example
+*.token
