@@ -131,6 +131,17 @@ Markers that protect manual intent (labels on the generated chore, not the templ
 - **`claimed`** — set by every claim path (digest dropdown, `/chores claim`, widget `/claim`).
   Exempts the chore from automatic rebalancing, notably the `opposite:` re-split: taking on both
   halves of a pair is a legitimate choice and must stick.
+- **`same: <title>`** is the mirror of `opposite:`: assign WHOEVER owns that chore on the same day,
+  for a follow-on chore that should travel with the first rather than away from it (Put away
+  laundry follows Laundry). Like `opposite:` it is re-checked every run (`rematchedPairs`), because
+  a claim, take-over, pause cover or a hand edit in Linear otherwise splits the pair with nothing
+  to notice. Only the `same:` side moves; a deliberate `claimed` label on either side wins.
+- Both pairing directives must be excluded from the MAIN rotation pass, not just handled after it.
+  Assigning a paired chore twice would call `bump()` and `setLast()` twice and corrupt the load and
+  last-owner bookkeeping for every chore that follows. They also count as **pinned**, so
+  `reshuffleWindow` / `rebalanceWindow` leave them alone, and they are exempt from sweep debt —
+  rotation has no turn to hand away for a chore whose owner comes from elsewhere.
+- Neither belongs in `scheduleFromConfig`: they decide WHO, not WHEN. There is a test for that.
 - `opposite:` is re-checked on every run, not just at generation — the pairing is decided once at
   creation and anything moving either side afterwards used to break it silently.
 

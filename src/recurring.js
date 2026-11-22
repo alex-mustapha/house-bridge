@@ -39,6 +39,9 @@
 //     every: N[d|w|m]       rolling interval from `start:` — d=days (default),
 //                           w=weeks, m=calendar months. No frequency label needed.
 //     opposite: <title>     assign the other person from that chore on the same day
+//     same: <title>         assign the SAME person as that chore on the same day
+//                           (mirror of `opposite:`; use for a follow-on chore
+//                           that should stay with whoever owns the first)
 //     start: 2026-06-27     first eligible date; also anchors the every-N-weeks cycle
 //     end: 2026-10-31       last eligible date; stops recurring after it
 //
@@ -188,7 +191,7 @@ export function parseDuration(s) {
 // week/dueafter/opposite/start/end/count/estimate live in the description;
 // parsed then stripped. (Months come from labels only.)
 const DESC_DIRECTIVE_RE =
-  /^\s*(week|dueafter|opposite|start|end|count|estimate|effort|every|assign|grace)\s*:/i;
+  /^\s*(week|dueafter|opposite|same|start|end|count|estimate|effort|every|assign|grace)\s*:/i;
 export function parseDescriptionConfig(description) {
   const cfg = {};
   if (!description) return cfg;
@@ -230,6 +233,11 @@ export function parseDescriptionConfig(description) {
   // opposite: <chore title> -> assign the other member from that chore this run
   const opp = description.match(/^\s*opposite\s*:\s*(.+)$/im);
   if (opp) cfg.opposite = opp[1].trim();
+  // same: <chore title> -> assign whoever owns that chore on the same day. The
+  // mirror of `opposite:`, for a follow-on chore that should travel with the
+  // first rather than away from it.
+  const sameLine = description.match(/^\s*same\s*:\s*(.+)$/im);
+  if (sameLine) cfg.same = sameLine[1].trim();
   // assign: monday=Kristal, wednesday=Kristal, friday=Alex
   //   -> per-weekday fixed owner on ONE template, instead of duplicating the
   //   template per person. Names resolve the same loose way as elsewhere (see
@@ -523,6 +531,7 @@ async function buildDefs(env) {
         // because only generation uses them.
         dueAfterDays: descCfg.dueAfterDays,
         opposite: descCfg.opposite, // assign opposite of this chore's owner
+        same: descCfg.same, // assign the SAME person as this chore's owner
         assigneeId: t.assignee?.id, // explicit owner on the template = fixed
         assignDays: descCfg.assignDays, // per-weekday fixed owners (names, resolved later)
       });
@@ -779,7 +788,7 @@ export async function runWeek(env, opts = {}) {
         toArchive.push(n.id);
         // Pinned / per-weekday / `opposite:` chores already have their owner
         // decided, so there's nothing for rotation to hand away.
-        if (!n.assignee?.id || c.assigneeId || c.opposite || c.assignDays) continue;
+        if (!n.assignee?.id || c.assigneeId || c.opposite || c.same || c.assignDays) continue;
         const key = `${teamId}::${n.title}`;
         if (!sweptOwner[key] || n.dueDate > sweptOwner[key].dueDate) {
           sweptOwner[key] = { id: n.assignee.id, dueDate: n.dueDate };
@@ -903,7 +912,7 @@ export async function runWeek(env, opts = {}) {
     // only breaks the tie when the title has no history. `plan` is built in
     // ascending date order, so a title's occurrences alternate down the horizon.
     for (const e of plan) {
-      if (fixedOwnerOf(e) || e.c.opposite || e.skip) continue;
+      if (fixedOwnerOf(e) || e.c.opposite || e.c.same || e.skip) continue;
       const allowed = allowedOn(e.dueDate);
       if (!allowed.length) { e.skip = true; continue; } // everyone paused — skip
       // Owed from a sweep: this occurrence goes back to whoever let the last one
@@ -957,6 +966,34 @@ export async function runWeek(env, opts = {}) {
       } else {
         cand = allowed.length === 1 ? allowed[0] : lower();
       }
+      e.assignee = cand;
+      bump(cand, weightOf(e.c));
+      setLast(e.c, cand);
+    }
+    // `same:` — travel WITH the named chore instead of away from it. Runs after
+    // the opposite pass so a follow-on can track a partner that is itself paired.
+    for (const e of plan) {
+      if (!e.c.same || e.skip) continue;
+      const allowed = allowedOn(e.dueDate);
+      if (!allowed.length) { e.skip = true; continue; }
+      // Same lookup shape as `opposite:`: the partner may be in this run's plan
+      // or already materialized by an earlier one.
+      const sibPlanned = plan.find(
+        (x) => x.c.teamId === e.c.teamId && x.c.title === e.c.same && x.dueDate === e.dueDate,
+      );
+      const sibExisting = (ctx.spawned[e.c.teamId] || []).find(
+        (n) => n.title === e.c.same && n.dueDate === e.dueDate && n.assignee?.id,
+      );
+      const sibOwner =
+        sibPlanned?.assignee != null ? sibPlanned.assignee : sibExisting?.assignee?.id ?? null;
+      // If the partner is paused that day the pairing cannot hold, so fall back
+      // to load rather than assigning someone who is away.
+      const cand =
+        sibOwner != null && allowed.includes(sibOwner)
+          ? sibOwner
+          : allowed.length === 1
+            ? allowed[0]
+            : lower();
       e.assignee = cand;
       bump(cand, weightOf(e.c));
       setLast(e.c, cand);
@@ -1035,6 +1072,45 @@ export async function runWeek(env, opts = {}) {
     }
   }
 
+  // RE-MATCH `same:` PAIRS.
+  //
+  // Mirror of the re-split above, for the same reason: the pairing is decided
+  // when the chore is generated, and a claim, take-over, pause cover or an edit
+  // in Linear afterwards splits the two with nothing to notice. A follow-on
+  // chore sitting on the wrong person is the whole thing `same:` exists to
+  // prevent. Only the `same:` side moves; its partner is left alone.
+  let rematched = 0;
+  for (const c of defs) {
+    if (!c.same || !c.teamId) continue;
+    const mine = (ctx.spawned[c.teamId] || []).filter(
+      (n) =>
+        n.title === c.title &&
+        n.dueDate &&
+        n.dueDate >= todayYmd &&
+        isOpen(n) &&
+        n.state?.type !== "started" &&
+        n.assignee?.id,
+    );
+    for (const n of mine) {
+      const partner = (ctx.spawned[c.teamId] || []).find(
+        (x) => x.title === c.same && x.dueDate === n.dueDate && x.assignee?.id,
+      );
+      if (!partner || partner.assignee.id === n.assignee.id) continue; // already matched
+      // A deliberate claim on either side wins over the automatic re-match,
+      // exactly as it does for `opposite:`.
+      const claimedEither = [n, partner].some((x) =>
+        (x.labels?.nodes || []).some((l) => (l.name || "").toLowerCase() === "claimed"),
+      );
+      if (claimedEither) continue;
+      if (pausedUserIdsOn(n.dueDate).includes(partner.assignee.id)) continue; // they're away
+      const r = await assignIssue(env, n.id, partner.assignee.id).catch(() => null);
+      if (r?.success) {
+        rematched++;
+        console.log(`Re-matched ${c.title} on ${n.dueDate} to follow ${c.same}.`);
+      }
+    }
+  }
+
   // Hand each swept chore's debt to the already-materialized next instance (the
   // create path is handled at assignment time). Only moves a chore that isn't
   // already theirs, and never onto a day its new owner is paused.
@@ -1079,6 +1155,7 @@ export async function runWeek(env, opts = {}) {
   return {
     created,
     repairedPairs: repaired,
+    rematchedPairs: rematched,
     archived: toArchive.length,
     moved: toReconcile.length,
     // How many swept chores were handed back to whoever let them slip (existing
@@ -1115,7 +1192,7 @@ export async function rebalanceWindow(env) {
   const byTitle = {};
   for (const c of defs) if (c.teamId === teamId) byTitle[c.title] = c;
   const pinnedTitles = new Set(
-    defs.filter((c) => c.teamId === teamId && (c.assigneeId || c.opposite || c.assignDays)).map((c) => c.title),
+    defs.filter((c) => c.teamId === teamId && (c.assigneeId || c.opposite || c.same || c.assignDays)).map((c) => c.title),
   );
 
   // User pauses drop a member from rotation on their days.
@@ -1214,7 +1291,7 @@ export async function reshuffleWindow(env) {
   // if any template for the title pins an owner or pairs via `opposite:`, the
   // whole title is hand-managed and rotation must not touch it.
   const pinnedTitles = new Set(
-    defs.filter((c) => c.teamId === teamId && (c.assigneeId || c.opposite || c.assignDays)).map((c) => c.title),
+    defs.filter((c) => c.teamId === teamId && (c.assigneeId || c.opposite || c.same || c.assignDays)).map((c) => c.title),
   );
 
   const pauses = await getActivePauses(env);
@@ -1545,6 +1622,8 @@ export async function describeAllTemplates(env) {
         ? `assign: ${Object.entries(r.assignDays).map(([d, w]) => `${d}=${w}`).join(", ")}`
         : r.opposite
           ? `opposite: ${r.opposite}`
+          : r.same
+            ? `same as: ${r.same}`
           : "rotates",
     nextDue: r.next?.[0] || null,
   });
@@ -1580,7 +1659,9 @@ function summarizeTemplate(t) {
     fixedAssignee: t.assignee?.name || null,
     assignDays: descCfg.assignDays || null,
     opposite: descCfg.opposite || null, // paired chore: takes the other person
-    rotates: !t.assignee && !descCfg.assignDays && !descCfg.opposite,
+    same: descCfg.same || null, // paired chore: takes the SAME person
+    rotates:
+      !t.assignee && !descCfg.assignDays && !descCfg.opposite && !descCfg.same,
     dom: config.dom || null,
     months: config.months || null,
     // `paused` is enforced in buildDefs (which skips the template outright), so
