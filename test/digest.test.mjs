@@ -297,3 +297,93 @@ test("resolved work never leaks into the action dropdowns", () => {
   const values = rows.flatMap((r) => r.components[0].options.map((o) => o.label));
   assert.ok(!values.some((v) => /Trash|Mop/.test(v)));
 });
+
+// --- grace periods ------------------------------------------------------------
+// `grace: N` on a template keeps a chore out of the past-due section for N days
+// after its due date. Past due is a pressure signal; flagging a chore with real
+// slack the morning after it is due is noise that teaches you to ignore it.
+const graceMap = (pairs) => new Map(pairs.map(([t, n]) => [t.toLowerCase(), n]));
+
+test("a chore inside its grace window is not listed as past due", () => {
+  const issues = [mk("2026-10-16", "Alex", "Prep for Cooper")]; // 1 day late
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["Prep for Cooper", 2]]),
+  }).embeds[0].description;
+  assert.ok(!/Past due/.test(d), "should not be flagged past due");
+  assert.match(d, /Prep for Cooper/, "but must still be listed");
+});
+
+test("a graced chore sits under Today when the headings are shown", () => {
+  // The Today heading only appears when a person also has overdue or upcoming
+  // work — with one section there is nothing to disambiguate. Force both.
+  const issues = [
+    mk("2026-10-16", "Alex", "Graced"), // 1 day late, inside grace
+    mk("2026-10-13", "Alex", "Genuinely late"), // 4 days late, no grace
+    mk("2026-10-19", "Alex", "Later"),
+  ];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["Graced", 2]]),
+  }).embeds[0].description;
+  const todayAt = d.indexOf("Today");
+  const pastAt = d.indexOf("Past due");
+  assert.ok(pastAt >= 0 && todayAt > pastAt, "both headings render, past due first");
+  // Graced goes below the Today heading; the genuinely late one above it.
+  assert.ok(d.indexOf("Graced") > todayAt, "graced chore belongs under Today");
+  assert.ok(d.indexOf("Genuinely late") < todayAt, "a real overdue chore stays in Past due");
+  assert.match(d, /Past due \(1\)/, "the graced one must not inflate the past-due count");
+});
+
+test("it still shows the date it was actually due", () => {
+  // Otherwise "inside its grace" would read as "due today", which is a lie.
+  const d = buildDigestMessage([mk("2026-10-16", "Alex", "Prep for Cooper")], {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["Prep for Cooper", 2]]),
+  }).embeds[0].description;
+  assert.match(d, /Prep for Cooper\]\([^)]*\) — due Fri Oct 16/);
+});
+
+test("grace: N gives N usable days, and the day after is past due", () => {
+  const g = graceMap([["Thing", 2]]);
+  const at = (due) =>
+    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { graceByTitle: g })
+      .embeds[0].description;
+  assert.ok(!/Past due/.test(at("2026-10-16")), "1 day late: inside grace");
+  assert.ok(!/Past due/.test(at("2026-10-15")), "2 days late: still inside grace");
+  assert.match(at("2026-10-14"), /Past due/, "3 days late: past due");
+});
+
+test("the late-day count on a past-due graced chore is still measured from the due date", () => {
+  const d = buildDigestMessage([mk("2026-10-14", "Alex", "Thing")], {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["Thing", 2]]),
+  }).embeds[0].description;
+  assert.match(d, /3 days late/, "grace delays the flag, it does not rewrite the arithmetic");
+});
+
+test("a chore without grace is past due the day after, as before", () => {
+  const d = buildDigestMessage([mk("2026-10-16", "Alex", "Ungraced")], {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["Something else", 5]]),
+  }).embeds[0].description;
+  assert.match(d, /Past due/);
+  assert.match(d, /1 day late/);
+});
+
+test("no grace map at all leaves behaviour unchanged", () => {
+  const d = buildDigestMessage([mk("2026-10-16", "Alex", "Thing")], {}, TODAY, [], [], null)
+    .embeds[0].description;
+  assert.match(d, /Past due/);
+});
+
+test("grace never affects a chore due today or later", () => {
+  const d = buildDigestMessage(
+    [mk(TODAY, "Alex", "Thing"), mk("2026-10-19", "Alex", "Later")],
+    {}, TODAY, [], [], null, { graceByTitle: graceMap([["Thing", 3], ["Later", 3]]) },
+  ).embeds[0].description;
+  assert.ok(!/Past due/.test(d));
+  assert.match(d, /Upcoming/, "a future chore stays in upcoming, not today");
+});
+
+test("grace is matched case-insensitively on the title", () => {
+  const d = buildDigestMessage([mk("2026-10-16", "Alex", "PREP For COOPER")], {}, TODAY, [], [], null, {
+    graceByTitle: graceMap([["prep for cooper", 2]]),
+  }).embeds[0].description;
+  assert.ok(!/Past due/.test(d));
+});

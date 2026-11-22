@@ -29,6 +29,9 @@
 //     week: even | odd      which week for biweekly (default even/0)
 //     week: 0 | 1 | 2       which week for triweekly (default 0)
 //     dueafter: 2           due date N days out (default today)
+//     grace: 2              N days of slack before it counts as past due in the
+//                           digest (still shows its real due date; lateness in
+//                           the stats is unchanged)
 //     count: 3              "anyday" chore: times/week on auto-spread days
 //     estimate: 30m         time (e.g. 30m, 1h30m); weekly balance is by time
 //     effort: 1..5          difficulty (1 easiest, 5 hardest); scales the balance
@@ -184,7 +187,8 @@ export function parseDuration(s) {
 
 // week/dueafter/opposite/start/end/count/estimate live in the description;
 // parsed then stripped. (Months come from labels only.)
-const DESC_DIRECTIVE_RE = /^\s*(week|dueafter|opposite|start|end|count|estimate|effort|every|assign)\s*:/i;
+const DESC_DIRECTIVE_RE =
+  /^\s*(week|dueafter|opposite|start|end|count|estimate|effort|every|assign|grace)\s*:/i;
 export function parseDescriptionConfig(description) {
   const cfg = {};
   if (!description) return cfg;
@@ -217,6 +221,12 @@ export function parseDescriptionConfig(description) {
   }
   const da = description.match(/^\s*dueafter\s*:\s*(\d{1,3})\s*$/im);
   if (da) cfg.dueAfterDays = parseInt(da[1], 10);
+  // grace: N -> N days of slack after the due date before the chore is called
+  // past due. It still DISPLAYS its real due date, and lateness in the stats is
+  // still measured from that date — this only moves it out of the digest's
+  // past-due section, which is a pressure signal, not a record.
+  const gr = description.match(/^\s*grace\s*:\s*(\d{1,2})\s*$/im);
+  if (gr) cfg.graceDays = Math.max(0, Math.min(30, parseInt(gr[1], 10)));
   // opposite: <chore title> -> assign the other member from that chore this run
   const opp = description.match(/^\s*opposite\s*:\s*(.+)$/im);
   if (opp) cfg.opposite = opp[1].trim();
@@ -459,6 +469,7 @@ export function scheduleFromConfig(config, descCfg) {
     intervalDays: descCfg.intervalDays,
     intervalMonths: descCfg.intervalMonths,
     dom: config.dom,
+    graceDays: descCfg.graceDays,
     weekdaysOnly: config.weekdaysOnly,
     months: config.months,
     weekPhase: descCfg.weekPhase,
@@ -756,9 +767,15 @@ export async function runWeek(env, opts = {}) {
     for (const teamId of teamIds) {
       for (const n of ctx.spawned[teamId]) {
         if (!n.dueDate || n.dueDate >= todayYmd || !isOpen(n)) continue;
-        if (daysLate(n.dueDate) < sweepGrace) continue; // still inside the grace window
         const c = defs.find((x) => x.teamId === teamId && x.title === n.title);
         if (!c || (c.onExisting || defaultOnMiss(c)) !== "replace") continue;
+        // A template's own `grace:` EXTENDS the global window and never shortens
+        // it: archiving a chore the digest is still presenting as "not yet late"
+        // would be two surfaces contradicting each other. The +1 is because the
+        // digest graces through day N inclusive while the sweep fires AT its
+        // threshold, so a bare max() would archive on the last graced day.
+        const grace = Math.max(sweepGrace, (c.graceDays || 0) + 1);
+        if (daysLate(n.dueDate) < grace) continue; // still inside the grace window
         toArchive.push(n.id);
         // Pinned / per-weekday / `opposite:` chores already have their owner
         // decided, so there's nothing for rotation to hand away.
@@ -1326,6 +1343,27 @@ export function defaultOnMiss(c) {
 // exists for. Keyed on the same cadence threshold as defaultOnMiss — note it
 // uses the CADENCE, not the miss policy, so an explicit `on-miss` label on a
 // weekly chore doesn't accidentally promote it into the preview.
+// title (lowercased) -> grace days, for every template that sets `grace:`.
+//
+// The digest renders GENERATED chores, and stripDescription deliberately keeps
+// directives out of the spawned copy, so the grace has to be looked up from the
+// template at render time. Same approach as frequentChoreTitles below, which
+// already does this for the upcoming filter.
+//
+// On failure this returns an empty map, which means every chore reverts to
+// being called past due the day after it is due — noisier, never wrong.
+export async function graceByTitle(env) {
+  const out = new Map();
+  try {
+    for (const c of await buildDefs(env)) {
+      if (c.graceDays) out.set((c.title || "").toLowerCase(), c.graceDays);
+    }
+  } catch (e) {
+    console.error("graceByTitle failed (grace periods ignored):", e.message);
+  }
+  return out;
+}
+
 export async function frequentChoreTitles(env) {
   // Deliberately NOT reusing SWEEP_CADENCE: where the preview's boundary sits
   // is a presentation choice, and tying it to the miss policy would mean you
@@ -1446,7 +1484,8 @@ function formatDate(ymd) {
 export function describeSchedule(c) {
   const est = c.estimate ? ` · ~${c.estimate}m` : "";
   const eff = c.effort ? ` · effort ${c.effort}/5` : "";
-  const tail = est + eff;
+  const grace = c.graceDays ? ` · ${c.graceDays}-day grace` : "";
+  const tail = est + eff + grace;
   if (c.anyday) {
     const per = c.cadence === "biweekly" ? "every other week" : c.cadence === "triweekly" ? "every 3 weeks" : "week";
     const n = c.count || 1;

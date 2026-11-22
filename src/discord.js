@@ -97,7 +97,12 @@ export function buildDigestMessage(
   unassignedSoon = [],
   anytime = [],
   marks = null,
-  { includeAnytime = true, includeUpcoming = true, resolved = [] } = {},
+  {
+    includeAnytime = true,
+    includeUpcoming = true,
+    resolved = [],
+    graceByTitle = new Map(),
+  } = {},
 ) {
   // Person-first: everything one person owns sits under their own heading, with
   // their past-due work called out above what's due today. A single flat
@@ -110,11 +115,29 @@ export function buildDigestMessage(
     if (!groups.has(key)) groups.set(key, { overdue: [], todayish: [], week: [] });
     return groups.get(key);
   };
+  // A template's `grace: N` keeps a chore out of the past-due section for N
+  // days after its due date. Past due is a PRESSURE signal, and some chores
+  // genuinely have slack — flagging those the morning after is noise that
+  // teaches you to ignore the section. The chore still appears, still carries
+  // its real due date, and the stats still count it late from that date; only
+  // which bucket it sits in changes.
+  const graced = new Set();
   for (const i of issues) {
     const b = bucket(i.assignee?.name || "Unassigned");
-    if (i.dueDate && i.dueDate < today) b.overdue.push(i);
-    else if (i.dueDate && i.dueDate > today) b.week.push(i); // later this week
-    else b.todayish.push(i); // today, or undated
+    if (i.dueDate && i.dueDate < today) {
+      const slack = graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+      // `<=` so `grace: 2` really does give two usable days.
+      if (slack && daysBetween(i.dueDate, today) <= slack) {
+        graced.add(i.id);
+        b.todayish.push(i);
+      } else {
+        b.overdue.push(i);
+      }
+    } else if (i.dueDate && i.dueDate > today) {
+      b.week.push(i); // later this week
+    } else {
+      b.todayish.push(i); // today, or undated
+    }
   }
 
   // Who CLEARED something that was on today's board. Without this, finishing
@@ -172,7 +195,14 @@ export function buildDigestMessage(
     if (todayish.length) {
       // Label "today" only when another group sits alongside it to separate from.
       if (overdue.length || week.length) parts.push("📅 *Today*");
-      parts.push(...todayish.map((i) => `• [${i.title}](${i.url})${mk(i)}`));
+      parts.push(
+        ...todayish.map((i) => {
+          // A graced chore shows the date it was actually due, so "within its
+          // grace" never reads as "due today".
+          const due = graced.has(i.id) ? ` — due ${fmtDue(i.dueDate)}` : "";
+          return `• [${i.title}](${i.url})${due}${mk(i)}`;
+        }),
+      );
     }
     if (includeUpcoming && week.length) {
       // Routine weekly chores are filtered out upstream, so what lands here is

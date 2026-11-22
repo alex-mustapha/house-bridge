@@ -134,6 +134,23 @@ Markers that protect manual intent (labels on the generated chore, not the templ
 - `opposite:` is re-checked on every run, not just at generation — the pairing is decided once at
   creation and anything moving either side afterwards used to break it silently.
 
+`grace: N` (template description directive):
+- N days of slack after the due date before the digest calls a chore **past due**. Past due is a
+  PRESSURE signal; flagging a chore that genuinely has slack the morning after it is due is noise
+  that teaches you to ignore the whole section.
+- It changes **which bucket the chore sits in, nothing else**. The chore still appears, still shows
+  its real due date (`— due Fri Oct 16`, so "inside its grace" never reads as "due today"), and
+  the recap/insights still measure lateness from the due date. Don't be tempted to make grace
+  rewrite the stats: the insights' wrong-weekday rule depends on that lateness signal.
+- `grace: 2` gives **two usable days** (`daysLate <= N`), so day 3 is past due.
+- The digest renders GENERATED chores and `stripDescription` keeps directives out of the spawned
+  copy, so grace is looked up from the template at render time via `graceByTitle(env)` — same
+  approach as `frequentChoreTitles`. On failure it returns an empty map: noisier, never wrong.
+- **The sweep honours it too**, as `max(SWEEP_GRACE_DAYS, graceDays + 1)`. A template's grace can
+  only EXTEND the archive window, never shorten it — archiving a chore the digest is still
+  presenting as "not yet late" would be two surfaces contradicting each other. The `+1` is because
+  the digest graces through day N inclusive while the sweep fires AT its threshold.
+
 Digest: a finished person must NOT disappear
 - Completing everything used to remove that person's heading from the digest entirely, because
   `fetchDueIssues` excludes resolved work. A missing section reads as "their chores never

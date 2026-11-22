@@ -61,7 +61,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
+import { graceByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -1226,6 +1226,10 @@ async function buildDigestPayload(env) {
     return [];
   });
 
+  // Per-template grace periods. Looked up from the templates because the
+  // spawned copies deliberately do not carry description directives.
+  const grace = await graceByTitle(env);
+
   // The dropdown stays scoped to what's actionable now — today, past due, and
   // any unassigned chore (claimable ahead of time). A select caps at 25
   // options, so feeding it a full week would push the chores you actually need
@@ -1252,7 +1256,7 @@ async function buildDigestPayload(env) {
   let level = null;
   let withMenu = null;
   for (const lvl of LEVELS) {
-    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved });
+    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, graceByTitle: grace });
     withMenu = { ...msg, components };
     level = lvl.label;
     if (digestBytes(withMenu) <= DIGEST_BUDGET_BYTES) break;
