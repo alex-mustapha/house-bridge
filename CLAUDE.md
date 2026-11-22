@@ -315,6 +315,16 @@ Where things post (resolved by `/channels?key=`, which names each webhook's chan
 `DISCORD_WEBHOOK_DEFAULT` and `DISCORD_WEBHOOK_CHO` currently point at the same channel, so the
 team override is a no-op. Harmless, but don't read it as evidence they are meant to differ.
 
+Title lookups: exact beats substring (`pickBestMatch`)
+- `findActiveByTitle` matches on SUBSTRING, so "laundry" hits both **Laundry** and **Put away
+  laundry** — and those two are due the same Saturday, so the old due-date sort chose between them
+  arbitrarily. `/chores done chore:Laundry` could resolve the wrong chore.
+- `pickBestMatch(matches, text)` prefers an exact (trimmed, case-insensitive) title and only falls
+  back to soonest-due among substring hits. Used by `markChoreDone`, `cancelChore`, `snoozeChore`
+  and `pickChore` — all four had their own copy of the sort. It does not mutate its input.
+- Anything new that resolves a chore from user-typed text goes through it. Overlapping titles are
+  normal now ("Laundry" / "Put away laundry"), so substring-only matching is a live hazard.
+
 ## Tests
 `npm test` — Node's built-in runner (`node --test`), no dependencies to install. Files live in
 `test/*.test.mjs`.

@@ -206,8 +206,7 @@ export async function getCanceledStateId(env, teamId) {
 export async function cancelChore(env, match) {
   const matches = await findActiveByTitle(env, match, choreProjects(env));
   if (!matches.length) return { ok: false, message: `No active task matching "${match}"` };
-  matches.sort((a, b) => (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99"));
-  const issue = matches[0];
+  const issue = pickBestMatch(matches, match);
   const stateId = await getCanceledStateId(env, issue.team.id);
   if (!stateId) return { ok: false, message: "No Canceled state found on this team" };
   const res = await setIssueState(env, issue.id, stateId);
@@ -222,12 +221,28 @@ export async function cancelChore(env, match) {
 export async function snoozeChore(env, match, today) {
   const matches = await findActiveByTitle(env, match, choreProjects(env));
   if (!matches.length) return { ok: false, message: `No active task matching "${match}"` };
-  matches.sort((a, b) => (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99"));
-  const issue = matches[0];
+  const issue = pickBestMatch(matches, match);
   const r = await snoozeIssue(env, issue.id, { dueDate: issue.dueDate, today, days: 1 });
   return r.ok
     ? { ok: true, title: issue.title, to: r.to, message: `Snoozed "${issue.title}" to ${r.to}` }
     : { ok: false, message: "Update failed" };
+}
+
+// Pick which of several title matches the user meant.
+//
+// findActiveByTitle matches on SUBSTRING, so "laundry" hits both "Laundry" and
+// "Put away laundry". Those two are due the same day, so a bare due-date sort
+// chose between them arbitrarily — and `/chores done chore:Laundry` could mark
+// the wrong chore done. An exact title always wins; only when nothing matches
+// exactly do we fall back to soonest-due among the substring hits.
+export function pickBestMatch(matches, text) {
+  if (!matches?.length) return null;
+  const want = (text || "").trim().toLowerCase();
+  const exact = matches.filter((m) => (m.title || "").trim().toLowerCase() === want);
+  const pool = exact.length ? exact : matches;
+  return [...pool].sort((a, b) =>
+    (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99"),
+  )[0];
 }
 
 // Active (non-done) chores across the given project(s) whose title contains
@@ -340,8 +355,7 @@ export async function setIssueState(env, id, stateId) {
 export async function markChoreDone(env, match) {
   const matches = await findActiveByTitle(env, match, choreProjects(env));
   if (!matches.length) return { ok: false, message: `No active task matching "${match}"` };
-  matches.sort((a, b) => (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99"));
-  const issue = matches[0];
+  const issue = pickBestMatch(matches, match);
   const stateId = await getDoneStateId(env, issue.team.id);
   if (!stateId) return { ok: false, message: "No Done state found" };
   const res = await setIssueState(env, issue.id, stateId);

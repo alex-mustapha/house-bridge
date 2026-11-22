@@ -10,6 +10,7 @@ import {
   fetchUnassignedActive,
   markChoreDone,
   findActiveByTitle,
+  pickBestMatch,
   archiveIssue,
   updateIssueDueDate,
   createIssue,
@@ -998,9 +999,8 @@ async function spawnPrepChecklist(env, dueDate) {
 // Best active chore matching `text` (soonest-due first) across the chore projects.
 async function pickChore(env, text) {
   const matches = await findActiveByTitle(env, text, choreProjects(env));
-  if (!matches.length) return null;
-  matches.sort((a, b) => (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99"));
-  return matches[0];
+  // Exact title beats substring — see pickBestMatch.
+  return pickBestMatch(matches, text);
 }
 
 // Add/remove the `paused` label on recurring templates matching `text`, with a
