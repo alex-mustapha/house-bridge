@@ -145,6 +145,26 @@ Markers that protect manual intent (labels on the generated chore, not the templ
 - `opposite:` is re-checked on every run, not just at generation — the pairing is decided once at
   creation and anything moving either side afterwards used to break it silently.
 
+`both` label (on an UNASSIGNED chore) — "this is for both of us":
+- Linear has a single `assignee`, so "both" cannot live in that field. The digest lists a
+  `both`-labelled unassigned chore under EVERY member and @-mentions both, instead of putting it in
+  the Unassigned block, which reads as *nobody's*.
+- **Why not assign the bot user instead** (it was considered): nothing excludes the bot from
+  anything, so `muffin` would become a real third household member in the recap's per-person
+  scores, its streaks, the insights' effort split and load-drift rule, and four places in `db.js`
+  — each needing a special case. Meanwhile `stats.js` already counts UNASSIGNED work toward the
+  household rather than to a person, which is exactly right for a chore neither of us owns alone.
+  The label therefore costs nothing outside `buildDigestMessage`.
+- **Only while unassigned.** Claiming one is a deliberate "I will handle this", so once it has an
+  owner it renders for that person alone and the label is ignored (not stale-checked).
+- Member names come from **`rotationMemberNames(env)`**, not from splitting `ROTATION_MEMBERS`.
+  That var accepts names, displayNames OR emails, and the digest groups by `assignee.name` — a
+  list of emails would silently never match, which is exactly how the first attempt failed. Both
+  sides now come from Linear's `name` field. With it unresolvable the chore falls back to
+  Unassigned rather than vanishing.
+- `/digest?dry=1` reports the resolved `members`, because an empty list silently disables the
+  feature and renders an identical-looking digest.
+
 `grace: N` (template description directive):
 - N days of slack after the due date before the digest calls a chore **past due**. Past due is a
   PRESSURE signal; flagging a chore that genuinely has slack the morning after it is due is noise

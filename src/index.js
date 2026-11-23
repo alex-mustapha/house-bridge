@@ -61,7 +61,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { graceByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
+import { rotationMemberNames, graceByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -384,6 +384,7 @@ async function handleRequest(request, env, ctx) {
         const report = {
           empty: built.empty,
           counts: { count: built.count, shown: built.shown, actionable: built.actionable },
+          members: built.members ?? null,
           resolvedCount: built.resolvedCount ?? null,
           clearedToday: built.clearedToday ?? null,
           contentLen: built.withMenu?.content?.length ?? null,
@@ -1230,6 +1231,10 @@ async function buildDigestPayload(env) {
   // spawned copies deliberately do not carry description directives.
   const grace = await graceByTitle(env);
 
+  // The household, for chores labelled `both`: same source rotation uses, so
+  // there is no new config to keep in step.
+  const members = await rotationMemberNames(env);
+
   // The dropdown stays scoped to what's actionable now — today, past due, and
   // any unassigned chore (claimable ahead of time). A select caps at 25
   // options, so feeding it a full week would push the chores you actually need
@@ -1256,7 +1261,7 @@ async function buildDigestPayload(env) {
   let level = null;
   let withMenu = null;
   for (const lvl of LEVELS) {
-    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, graceByTitle: grace });
+    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, graceByTitle: grace, members });
     withMenu = { ...msg, components };
     level = lvl.label;
     if (digestBytes(withMenu) <= DIGEST_BUDGET_BYTES) break;
@@ -1275,6 +1280,7 @@ async function buildDigestPayload(env) {
     // Exposed so a dry run can tell "nobody finished anything" from "the
     // resolved lookup failed and was swallowed by its catch" — the digest
     // renders identically either way.
+    members,
     resolvedCount: resolved.length,
     clearedToday: Object.fromEntries(clearedTodayMap(resolved, today)),
     level,

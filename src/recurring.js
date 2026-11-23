@@ -1429,6 +1429,27 @@ export function defaultOnMiss(c) {
 //
 // On failure this returns an empty map, which means every chore reverts to
 // being called past due the day after it is due — noisier, never wrong.
+// The household as Linear NAMES, resolved through the same matcher rotation
+// uses. ROTATION_MEMBERS may hold names, displayNames or emails, so splitting
+// the raw string is not enough — the digest groups by `assignee.name`, and a
+// list of emails would never match it. Resolving through getUsers guarantees
+// both sides come from Linear's `name` field.
+export async function rotationMemberNames(env) {
+  if (!env.ROTATION_MEMBERS) return [];
+  try {
+    const users = await getUsers(env);
+    const ids = matchMembers(env.ROTATION_MEMBERS, users);
+    return ids
+      .map((id) => users.find((u) => u.id === id))
+      .filter(Boolean)
+      .map((u) => u.name || u.displayName)
+      .filter(Boolean);
+  } catch (e) {
+    console.error("rotationMemberNames failed (shared chores stay unassigned):", e.message);
+    return [];
+  }
+}
+
 export async function graceByTitle(env) {
   const out = new Map();
   try {

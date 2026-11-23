@@ -102,6 +102,7 @@ export function buildDigestMessage(
     includeUpcoming = true,
     resolved = [],
     graceByTitle = new Map(),
+    members = [],
   } = {},
 ) {
   // Person-first: everything one person owns sits under their own heading, with
@@ -121,23 +122,44 @@ export function buildDigestMessage(
   // teaches you to ignore the section. The chore still appears, still carries
   // its real due date, and the stats still count it late from that date; only
   // which bucket it sits in changes.
+  // A `both` label on an UNASSIGNED chore means "both of us", not "nobody has
+  // taken this". Linear allows one assignee, so there is no way to say it in the
+  // assignee field; assigning the bot user instead would have invented a third
+  // household member that then needed suppressing in the recap, the dashboard,
+  // the effort split and the streaks. A label costs nothing outside this render:
+  // the chore stays genuinely unassigned, and `stats.js` already counts
+  // unassigned work toward the household rather than to a person, which is the
+  // right treatment for something neither of us owns alone.
+  //
+  // Only while unassigned. Claiming one is a deliberate "I will handle this",
+  // so once it has an owner it renders for that person like any other chore.
+  const isShared = (i) =>
+    !i.assignee?.name &&
+    members.length > 0 &&
+    (i.labels?.nodes || []).some((l) => (l.name || "").toLowerCase() === "both");
+
   const graced = new Map(); // issue id -> days of grace remaining
   for (const i of issues) {
-    const b = bucket(i.assignee?.name || "Unassigned");
-    if (i.dueDate && i.dueDate < today) {
-      const slack = graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
-      const late = daysBetween(i.dueDate, today);
-      // `<=` so `grace: 2` really does give two usable days.
-      if (slack && late <= slack) {
-        graced.set(i.id, slack - late + 1); // days left INCLUDING today
-        b.todayish.push(i);
+    // A shared chore goes into EVERY member's bucket, so it reads as "yours"
+    // for both of you rather than sitting in a block labelled Unassigned.
+    const owners = isShared(i) ? members : [i.assignee?.name || "Unassigned"];
+    for (const owner of owners) {
+      const b = bucket(owner);
+      if (i.dueDate && i.dueDate < today) {
+        const slack = graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+        const late = daysBetween(i.dueDate, today);
+        // `<=` so `grace: 2` really does give two usable days.
+        if (slack && late <= slack) {
+          graced.set(i.id, slack - late + 1); // days left INCLUDING today
+          b.todayish.push(i);
+        } else {
+          b.overdue.push(i);
+        }
+      } else if (i.dueDate && i.dueDate > today) {
+        b.week.push(i); // later this week
       } else {
-        b.overdue.push(i);
+        b.todayish.push(i); // today, or undated
       }
-    } else if (i.dueDate && i.dueDate > today) {
-      b.week.push(i); // later this week
-    } else {
-      b.todayish.push(i); // today, or undated
     }
   }
 
@@ -255,10 +277,11 @@ export function buildDigestMessage(
   // to-do list — folding it in would inflate the number people glance at.
   const perOwner = new Map();
   for (const i of issues) {
-    const name = i.assignee?.name;
-    if (!name) continue;
     if (i.dueDate && i.dueDate > today) continue; // later this week — not "on you now"
-    perOwner.set(name, (perOwner.get(name) || 0) + 1);
+    // A shared chore is on both of us, so it counts toward both pings. An
+    // ordinary unassigned chore still pings nobody: there is no one to tell.
+    const owners = isShared(i) ? members : i.assignee?.name ? [i.assignee.name] : [];
+    for (const name of owners) perOwner.set(name, (perOwner.get(name) || 0) + 1);
   }
   const pings = [...perOwner.entries()].map(
     ([name, n]) => `${mentionFor(name, mentionMap) || name} — ${n}`,

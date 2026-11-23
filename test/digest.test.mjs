@@ -410,3 +410,85 @@ test("grace is matched case-insensitively on the title", () => {
   }).embeds[0].description;
   assert.ok(!/Past due/.test(d));
 });
+
+// --- `both` label: one chore, both people ------------------------------------
+// Linear allows a single assignee, so "for both of us" cannot live in the
+// assignee field. Assigning the bot user instead would have invented a third
+// household member needing suppression in the recap, dashboard, effort split
+// and streaks. A label costs nothing outside this render.
+const MEMBERS = ["Alex", "Kristal"];
+const shared = (dueDate, title) => ({
+  id: `s${++seq}`, identifier: `CHO-${500 + seq}`, title, dueDate,
+  assignee: null, url: "u", team: { id: "T" },
+  labels: { nodes: [{ name: "both" }] },
+});
+
+test("a both-labelled chore appears under every member, not under Unassigned", () => {
+  const d = buildDigestMessage([shared(TODAY, "Open enrollment")], {}, TODAY, [], [], null, {
+    members: MEMBERS,
+  }).embeds[0].description;
+  assert.match(d, /\*\*Alex\*\*/);
+  assert.match(d, /\*\*Kristal\*\*/);
+  assert.ok(!/\*\*Unassigned\*\*/.test(d), "it belongs to both of us, not to nobody");
+  assert.equal((d.match(/Open enrollment/g) || []).length, 2, "listed once per person");
+});
+
+test("it @-mentions both people", () => {
+  const m = buildDigestMessage([shared(TODAY, "Open enrollment")], {}, TODAY, [], [], null, {
+    members: MEMBERS,
+  });
+  assert.match(m.content, /Alex — 1/);
+  assert.match(m.content, /Kristal — 1/);
+});
+
+test("an ordinary unassigned chore still goes to Unassigned and pings nobody", () => {
+  const plain = { ...shared(TODAY, "Up for grabs"), labels: { nodes: [] } };
+  const m = buildDigestMessage([plain], {}, TODAY, [], [], null, { members: MEMBERS });
+  assert.match(m.embeds[0].description, /\*\*Unassigned\*\*/);
+  assert.ok(!/Alex —/.test(m.content), "nobody owns it, so there is nobody to tell");
+});
+
+test("claiming wins: once assigned it renders for that person only", () => {
+  // The label is stale after a claim, and must not override the deliberate owner.
+  const claimed = { ...shared(TODAY, "Open enrollment"), assignee: { name: "Kristal" } };
+  const d = buildDigestMessage([claimed], {}, TODAY, [], [], null, { members: MEMBERS })
+    .embeds[0].description;
+  assert.match(d, /\*\*Kristal\*\*/);
+  assert.ok(!/\*\*Alex\*\*/.test(d), "a claim is an explicit 'I will handle this'");
+  assert.equal((d.match(/Open enrollment/g) || []).length, 1);
+});
+
+test("a member whose only work is shared still gets a heading", () => {
+  const d = buildDigestMessage(
+    [shared(TODAY, "Open enrollment"), mk(TODAY, "Alex", "Alex's own thing")],
+    {}, TODAY, [], [], null, { members: MEMBERS },
+  ).embeds[0].description;
+  assert.match(d, /\*\*Kristal\*\*/, "Kristal has nothing but the shared chore");
+  assert.match(d, /Alex's own thing/);
+});
+
+test("without a member list it falls back to Unassigned rather than vanishing", () => {
+  // ROTATION_MEMBERS unset must not silently drop the chore from the digest.
+  const d = buildDigestMessage([shared(TODAY, "Open enrollment")], {}, TODAY, [], [], null)
+    .embeds[0].description;
+  assert.match(d, /\*\*Unassigned\*\*/);
+  assert.match(d, /Open enrollment/);
+});
+
+test("the label is matched case-insensitively", () => {
+  const upper = { ...shared(TODAY, "X"), labels: { nodes: [{ name: "BOTH" }] } };
+  const d = buildDigestMessage([upper], {}, TODAY, [], [], null, { members: MEMBERS })
+    .embeds[0].description;
+  assert.match(d, /\*\*Alex\*\*/);
+  assert.match(d, /\*\*Kristal\*\*/);
+});
+
+test("a shared chore is offered once in the dropdowns, not once per person", () => {
+  // The menus are built from the issue list, which has one entry — duplicating
+  // it would let the same chore be ticked twice.
+  const rows = buildDigestMenu([shared(TODAY, "Open enrollment")], []);
+  for (const row of rows) {
+    const labels = row.components[0].options.map((o) => o.label);
+    assert.equal(labels.filter((l) => l.includes("Open enrollment")).length, 1, row.components[0].custom_id);
+  }
+});
