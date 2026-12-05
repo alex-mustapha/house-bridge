@@ -174,11 +174,15 @@ Markers that protect manual intent (labels on the generated chore, not the templ
   the recap/insights still measure lateness from the due date. Don't be tempted to make grace
   rewrite the stats: the insights' wrong-weekday rule depends on that lateness signal.
 - `grace: 2` gives **two usable days** (`daysLate <= N`), so day 3 is past due.
-- It renders in **Today**, marked `⏳`, with its real due date and the slack remaining:
-  `2 days of grace left` tapering to `last day of grace`. The taper matters — without it the last
-  graced day looks identical to the first and the chore snaps to "N days late" the next morning.
-  A separate "in grace" section was considered and rejected: it costs a header, and it re-creates
-  the callout the feature exists to avoid.
+- It renders in **Today**, marked `⏳`, showing only the time left: `2 days left`,
+  `1 day left`. The due date and the word "grace" were both dropped as noise once the glyph says
+  what the line is. A separate "in grace" section was considered and rejected: it costs a header,
+  and it re-creates the callout the feature exists to avoid.
+- **Lateness is measured from the END of grace, not the due date.** The two readouts have to meet
+  without a jump: `2 days left` → `1 day left` → `1 day late`. Counting from the due date restated
+  the slack as lateness, so one day past a 6-day grace read as "7 days late". The subtraction is
+  clamped at 1, so a chore that has just exhausted its grace is never "0 days late". An ungraced
+  chore is unaffected — its due date IS its deadline.
 - The digest renders GENERATED chores and `stripDescription` keeps directives out of the spawned
   copy, so grace is looked up from the template at render time via `graceByTitle(env)` — same
   approach as `frequentChoreTitles`. On failure it returns an empty map: noisier, never wrong.

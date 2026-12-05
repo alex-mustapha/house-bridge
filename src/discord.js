@@ -133,6 +133,8 @@ export function buildDigestMessage(
   //
   // Only while unassigned. Claiming one is a deliberate "I will handle this",
   // so once it has an owner it renders for that person like any other chore.
+  const slackOf = (i) => graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+
   const isShared = (i) =>
     !i.assignee?.name &&
     members.length > 0 &&
@@ -146,7 +148,7 @@ export function buildDigestMessage(
     for (const owner of owners) {
       const b = bucket(owner);
       if (i.dueDate && i.dueDate < today) {
-        const slack = graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+        const slack = slackOf(i);
         const late = daysBetween(i.dueDate, today);
         // `<=` so `grace: 2` really does give two usable days.
         if (slack && late <= slack) {
@@ -210,7 +212,11 @@ export function buildDigestMessage(
       const od = [...overdue]
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate)) // oldest first
         .map((i) => {
-          const days = daysBetween(i.dueDate, today);
+          // Measured from the end of any grace window, not from the due date.
+          // Grace moves the deadline, so counting from the due date restated
+          // the slack as lateness: one day past a 6-day grace read as
+          // "7 days late".
+          const days = Math.max(1, daysBetween(i.dueDate, today) - slackOf(i));
           return `• [${i.title}](${i.url}) — ${days} day${days === 1 ? "" : "s"} late${mk(i)}`;
         });
       parts.push(`⏰ *Past due (${overdue.length})*`, ...od);
@@ -226,10 +232,10 @@ export function buildDigestMessage(
           // due. It also says how much slack is left, because otherwise the last
           // graced day looks identical to the first and the chore simply snaps
           // to "4 days late" the next morning. Grace should taper, not cliff.
-          const note =
-            left === 1 ? "last day of grace" : `${left} days of grace left`;
+          // Just the time remaining. The due date and the word "grace" were
+          // both noise once the glyph already says what this is.
           return (
-            `• ⏳ [${i.title}](${i.url}) — due ${fmtDue(i.dueDate)} · ${note}${mk(i)}`
+            `• ⏳ [${i.title}](${i.url}) — ${left} day${left === 1 ? "" : "s"} left${mk(i)}`
           );
         }),
       );
