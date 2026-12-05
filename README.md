@@ -299,9 +299,10 @@ On-demand HTTP endpoints for intervening outside the schedule. All require
 | `GET /replace?key=…&issue=CHO-12` | Archives `CHO-12` and spawns a fresh copy (same title/labels/description, due today, assignee rotated to the other member). |
 | `GET /done?key=…&match=bathroom` | Marks the soonest-due active chore whose title contains the text as **Done** (excludes templates). Powers voice/shortcut "I cleaned the bathroom". |
 | `GET /cancel?key=…&match=bathroom` | Marks the soonest-due matching chore **Canceled** — clears it without counting as work done. Powers the widget's ✖. |
-Description directives on a Recurring template include `grace: N` — N days of slack before the
-digest calls the chore past due (it still shows its real due date, and lateness in the stats is
-unchanged).
+Description directives on a Recurring template include `window: N` — the chore may be completed
+any time from its due date through N days after it, and the **end of that span is the deadline
+everywhere** (digest, weekly recap, `chore_log` status, monthly review). One definition, in
+`src/window.js`. `grace: N` is the older spelling of the same directive and still parses.
 
 | `GET /insights?key=…[&dry=1&days=120]` | Monthly chore review: computed recommendations (wrong weekday, cadence too frequent, chronically missed, logging gaps, effort drift) posted to the stats channel. `&dry=1` returns the findings and the rendered body without posting. Runs automatically on the 1st. |
 | `GET /channels?key=…` | Which configured webhook points at which Discord channel, plus what posts where. Never echoes the webhook URLs (they are secrets) — only the resolved channel. |

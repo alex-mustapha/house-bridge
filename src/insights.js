@@ -9,6 +9,13 @@
 // `analyze` is pure: chore_log rows in, findings out. All the D1 work lives in
 // gatherInsights, so the rules can be tested directly.
 
+// Aliased on import: `windowByTitle` is also the name of the option that
+// `analyze` and `groupByTitle` destructure, and an unaliased import would be
+// shadowed inside them. Shadowing like that is how two earlier bugs in this
+// repo shipped green.
+import { windowByTitle as templateWindows } from "./recurring.js";
+import { daysLate, windowDaysFor } from "./window.js";
+
 const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 // Each rule carries a minimum sample size. The point of the thresholds is to
@@ -34,14 +41,6 @@ const dowOf = (ymd) => {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 };
 
-const daysBetween = (a, b) => {
-  const p = (s) => {
-    const [y, m, d] = s.split("-").map(Number);
-    return Date.UTC(y, m - 1, d);
-  };
-  return Math.round((p(a) - p(b)) / 86_400_000);
-};
-
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
 const modal = (counts) => {
@@ -53,7 +52,12 @@ const avg = (nums) =>
   nums.length ? Math.round((nums.reduce((t, n) => t + n, 0) / nums.length) * 10) / 10 : 0;
 
 // Group rows by chore title, with just enough detail for the rules below.
-export function groupByTitle(rows) {
+//
+// `windowByTitle` is optional and only affects `lateDays`: lateness is measured
+// from the END of a chore's window, the same definition db.js uses when it
+// writes `status` and the digest uses when it renders. Omitted, every window is
+// 0 and the due date is the deadline.
+export function groupByTitle(rows, windowByTitle) {
   const out = new Map();
   for (const r of rows || []) {
     if (!r.title || !r.due_date) continue;
@@ -83,14 +87,16 @@ export function groupByTitle(rows) {
     if (r.completed_date) {
       const cd = dowOf(r.completed_date);
       if (cd !== null) g.doneDows[cd] = (g.doneDows[cd] || 0) + 1;
-      g.lateDays.push(Math.max(0, daysBetween(r.completed_date, r.due_date)));
+      g.lateDays.push(
+        daysLate(r.completed_date, r.due_date, windowDaysFor(r.title, windowByTitle, r.due_date)),
+      );
     }
   }
   return [...out.values()];
 }
 
-export function analyze(rows, { targetSplit = {}, flagCounts = {}, estimateOf } = {}) {
-  const groups = groupByTitle(rows);
+export function analyze(rows, { targetSplit = {}, flagCounts = {}, estimateOf, windowByTitle } = {}) {
+  const groups = groupByTitle(rows, windowByTitle);
   const findings = [];
 
   for (const g of groups) {
@@ -325,6 +331,11 @@ export function summarize(rows) {
 // rules stay pure and testable; everything that can fail at runtime is here.
 export async function gatherInsights(env, { days = 120, estimateOf, targetSplit } = {}) {
   if (!env.DB) return null;
+  // Completion windows, so avgLate here means the same thing it means in the
+  // digest and the recap. The stored `status` is already window-aware (db.js
+  // rewrites the last 30 days on every weekly run); this covers the lateness
+  // MAGNITUDE, which is computed here from the raw dates.
+  const windows = await templateWindows(env).catch(() => new Map());
   // `days <= 0` means all time. A sentinel lower bound keeps the query shape
   // identical rather than branching the SQL; the window reported back is the
   // earliest row actually found, so the post states the real span rather than
@@ -373,7 +384,7 @@ export async function gatherInsights(env, { days = 120, estimateOf, targetSplit 
     since: earliest || (allTime ? today : since),
     until: today,
     summary: summarize(rows),
-    ...analyze(rows, { targetSplit, flagCounts, estimateOf }),
+    ...analyze(rows, { targetSplit, flagCounts, estimateOf, windowByTitle: windows }),
   };
 }
 

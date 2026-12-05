@@ -298,16 +298,22 @@ test("resolved work never leaks into the action dropdowns", () => {
   assert.ok(!values.some((v) => /Trash|Mop/.test(v)));
 });
 
-// --- grace periods ------------------------------------------------------------
-// `grace: N` on a template keeps a chore out of the past-due section for N days
-// after its due date. Past due is a pressure signal; flagging a chore with real
-// slack the morning after it is due is noise that teaches you to ignore it.
-const graceMap = (pairs) => new Map(pairs.map(([t, n]) => [t.toLowerCase(), n]));
+// --- completion windows -------------------------------------------------------
+// `window: N` (formerly `grace: N`) means the chore may be done from its due
+// date through N days after it, so `window: 2` gives three usable days. The
+// END of that span is the deadline everywhere — see src/window.js.
+//
+// Past due is a pressure signal; flagging a chore with real slack the morning
+// after it is due is noise that teaches you to ignore the whole section.
+//
+// The map accepts a plain number as shorthand for `{ days: n }`, which is what
+// these tests use.
+const windowMap = (pairs) => new Map(pairs.map(([t, n]) => [t.toLowerCase(), n]));
 
 test("a chore inside its grace window is not listed as past due", () => {
   const issues = [mk("2026-10-16", "Alex", "Prep for Cooper")]; // 1 day late
   const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Prep for Cooper", 2]]),
+    windowByTitle: windowMap([["Prep for Cooper", 2]]),
   }).embeds[0].description;
   assert.ok(!/Past due/.test(d), "should not be flagged past due");
   assert.match(d, /Prep for Cooper/, "but must still be listed");
@@ -322,7 +328,7 @@ test("a graced chore sits under Today when the headings are shown", () => {
     mk("2026-10-19", "Alex", "Later"),
   ];
   const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Graced", 2]]),
+    windowByTitle: windowMap([["Graced", 2]]),
   }).embeds[0].description;
   const todayAt = d.indexOf("Today");
   const pastAt = d.indexOf("Past due");
@@ -337,32 +343,38 @@ test("a graced chore shows only the time remaining", () => {
   // The due date and the word "grace" were both dropped: the glyph already says
   // what the line is, and what matters operationally is how long is left.
   const d = buildDigestMessage([mk("2026-10-16", "Alex", "Prep for Cooper")], {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Prep for Cooper", 2]]),
+    windowByTitle: windowMap([["Prep for Cooper", 2]]),
   }).embeds[0].description;
   assert.match(d, /Prep for Cooper\]\([^)]*\) — 2 days left/);
   assert.ok(!/due Fri Oct 16/.test(d), "the due date is no longer restated");
   assert.ok(!/grace/.test(d), "nor the word grace");
 });
 
-test("grace counts down, then lateness counts up from where it ended", () => {
-  // The two readouts have to meet without a jump. Counting lateness from the
-  // DUE date restated the slack as lateness: one day past a 3-day grace used to
-  // read "4 days late".
-  const g = graceMap([["Thing", 3]]);
+test("the window counts down, then lateness counts up, with no jump", () => {
+  // One continuous readout from the day the window opens to the day it closes
+  // and beyond. Counting lateness from the DUE date restated the slack as
+  // lateness: one day past a 3-day window used to read "4 days late".
+  //
+  // The final day is deliberately NOT "1 day left" — it is the deadline, so it
+  // renders as a plain due-today item.
+  const g = windowMap([["Thing", 3]]);
   const at = (due) =>
-    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { graceByTitle: g })
+    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { windowByTitle: g })
       .embeds[0].description;
-  assert.match(at("2026-10-16"), /3 days left/, "1 day past due, 3 of the grace left");
+  assert.match(at(TODAY), /4 days left/, "the day it opens: the due day plus three");
+  assert.match(at("2026-10-16"), /3 days left/);
   assert.match(at("2026-10-15"), /2 days left/);
-  assert.match(at("2026-10-14"), /1 day left/, "the last graced day");
-  assert.match(at("2026-10-13"), /1 day late/, "the day after grace ends is day ONE late");
+  const lastDay = at("2026-10-14");
+  assert.ok(!/left/.test(lastDay) && !/late/.test(lastDay), "the last day is just due today");
+  assert.ok(!/Past due/.test(lastDay), "and is not past due");
+  assert.match(at("2026-10-13"), /1 day late/, "the day after the window closes is day ONE late");
   assert.match(at("2026-10-11"), /3 days late/, "and it climbs from there");
 });
 
 test("a graced chore is visually marked, an ordinary one is not", () => {
   const d = buildDigestMessage(
     [mk("2026-10-16", "Alex", "Graced"), mk(TODAY, "Alex", "Ordinary")],
-    {}, TODAY, [], [], null, { graceByTitle: graceMap([["Graced", 2]]) },
+    {}, TODAY, [], [], null, { windowByTitle: windowMap([["Graced", 2]]) },
   ).embeds[0].description;
   const lines = d.split("\n");
   assert.match(lines.find((l) => l.includes("Graced")), /⏳/);
@@ -370,9 +382,9 @@ test("a graced chore is visually marked, an ordinary one is not", () => {
 });
 
 test("grace: N gives N usable days, and the day after is past due", () => {
-  const g = graceMap([["Thing", 2]]);
+  const g = windowMap([["Thing", 2]]);
   const at = (due) =>
-    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { graceByTitle: g })
+    buildDigestMessage([mk(due, "Alex", "Thing")], {}, TODAY, [], [], null, { windowByTitle: g })
       .embeds[0].description;
   assert.ok(!/Past due/.test(at("2026-10-16")), "1 day late: inside grace");
   assert.ok(!/Past due/.test(at("2026-10-15")), "2 days late: still inside grace");
@@ -382,7 +394,7 @@ test("grace: N gives N usable days, and the day after is past due", () => {
 test("lateness is measured from the end of grace, not the due date", () => {
   // 3 days past a 2-day grace is ONE day late, not three.
   const d = buildDigestMessage([mk("2026-10-14", "Alex", "Thing")], {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Thing", 2]]),
+    windowByTitle: windowMap([["Thing", 2]]),
   }).embeds[0].description;
   assert.match(d, /1 day late/);
   assert.ok(!/3 days late/.test(d), "the grace window must not be counted as lateness");
@@ -398,14 +410,14 @@ test("lateness never reads as zero or negative on a graced chore", () => {
   // The subtraction is clamped: a chore that has only just exhausted its grace
   // is "1 day late", never "0 days late".
   const d = buildDigestMessage([mk("2026-10-15", "Alex", "Thing")], {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Thing", 1]]),
+    windowByTitle: windowMap([["Thing", 1]]),
   }).embeds[0].description;
   assert.match(d, /1 day late/);
 });
 
 test("a chore without grace is past due the day after, as before", () => {
   const d = buildDigestMessage([mk("2026-10-16", "Alex", "Ungraced")], {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["Something else", 5]]),
+    windowByTitle: windowMap([["Something else", 5]]),
   }).embeds[0].description;
   assert.match(d, /Past due/);
   assert.match(d, /1 day late/);
@@ -417,18 +429,39 @@ test("no grace map at all leaves behaviour unchanged", () => {
   assert.match(d, /Past due/);
 });
 
-test("grace never affects a chore due today or later", () => {
+test("the window opens on the due date, so the countdown starts that day", () => {
+  // This is the fix for the digest contradicting itself. It used to say "Due
+  // today" on the due date and only start counting the next morning, so
+  // Wednesday read as a deadline and Thursday read as "3 days left".
+  //
+  // `window: 3` is the due day plus three, so the due day itself shows four.
   const d = buildDigestMessage(
     [mk(TODAY, "Alex", "Thing"), mk("2026-10-19", "Alex", "Later")],
-    {}, TODAY, [], [], null, { graceByTitle: graceMap([["Thing", 3], ["Later", 3]]) },
+    {}, TODAY, [], [], null, { windowByTitle: windowMap([["Thing", 3], ["Later", 3]]) },
   ).embeds[0].description;
-  assert.ok(!/Past due/.test(d));
-  assert.match(d, /Upcoming/, "a future chore stays in upcoming, not today");
+  assert.ok(!/Past due/.test(d), "a chore due today is never past due");
+  assert.match(d, /Thing\]\([^)]*\) — 4 days left/, "counts from the due day inclusive");
+  assert.match(d, /Upcoming/, "a future chore stays in upcoming — its window has not opened");
+  const laterLine = d.split(String.fromCharCode(10)).find((l) => l.includes("Later"));
+  assert.ok(!/days left/.test(laterLine), "and carries no countdown yet");
+});
+
+test("the last day of the window reads as due today, not as a countdown", () => {
+  // "1 day left" and "due today" are the same statement, and the plain form is
+  // the one that reads as a deadline. The glyph is reserved for days that
+  // genuinely have slack after them.
+  const d = buildDigestMessage([mk("2026-10-15", "Alex", "Thing")], {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["Thing", 2]]),
+  }).embeds[0].description;
+  assert.ok(!/Past due/.test(d), "still inside the window");
+  assert.ok(!/⏳/.test(d), "no glyph on the final day");
+  assert.ok(!/days? left/.test(d), "and no countdown");
+  assert.match(d, /• \[Thing\]/, "renders as an ordinary due-today item");
 });
 
 test("grace is matched case-insensitively on the title", () => {
   const d = buildDigestMessage([mk("2026-10-16", "Alex", "PREP For COOPER")], {}, TODAY, [], [], null, {
-    graceByTitle: graceMap([["prep for cooper", 2]]),
+    windowByTitle: windowMap([["prep for cooper", 2]]),
   }).embeds[0].description;
   assert.ok(!/Past due/.test(d));
 });

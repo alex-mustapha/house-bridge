@@ -3,6 +3,7 @@
 
 import { markPrefix } from "./marks.js";
 import { STREAK_FOOTNOTE } from "./streak.js";
+import { windowDaysFor, windowLeft, daysLate } from "./window.js";
 
 const COLORS = {
   created: 0x2ecc71, // green
@@ -101,7 +102,7 @@ export function buildDigestMessage(
     includeAnytime = true,
     includeUpcoming = true,
     resolved = [],
-    graceByTitle = new Map(),
+    windowByTitle = new Map(),
     members = [],
   } = {},
 ) {
@@ -133,34 +134,39 @@ export function buildDigestMessage(
   //
   // Only while unassigned. Claiming one is a deliberate "I will handle this",
   // so once it has an owner it renders for that person like any other chore.
-  const slackOf = (i) => graceByTitle?.get?.((i.title || "").toLowerCase()) || 0;
+  const windowOf = (i) => windowDaysFor(i.title, windowByTitle, i.dueDate);
 
   const isShared = (i) =>
     !i.assignee?.name &&
     members.length > 0 &&
     (i.labels?.nodes || []).some((l) => (l.name || "").toLowerCase() === "both");
 
-  const graced = new Map(); // issue id -> days of grace remaining
+  const graced = new Map(); // issue id -> days of window remaining, incl. today
   for (const i of issues) {
     // A shared chore goes into EVERY member's bucket, so it reads as "yours"
     // for both of you rather than sitting in a block labelled Unassigned.
     const owners = isShared(i) ? members : [i.assignee?.name || "Unassigned"];
     for (const owner of owners) {
       const b = bucket(owner);
-      if (i.dueDate && i.dueDate < today) {
-        const slack = slackOf(i);
-        const late = daysBetween(i.dueDate, today);
-        // `<=` so `grace: 2` really does give two usable days.
-        if (slack && late <= slack) {
-          graced.set(i.id, slack - late + 1); // days left INCLUDING today
-          b.todayish.push(i);
-        } else {
-          b.overdue.push(i);
-        }
-      } else if (i.dueDate && i.dueDate > today) {
-        b.week.push(i); // later this week
+      if (i.dueDate && i.dueDate > today) {
+        b.week.push(i); // later this week — its window has not opened
+      } else if (i.dueDate) {
+        // The window OPENS on the due date and closes `window:` days later.
+        // `windowLeft` counts the days remaining including today, and returns 0
+        // once the window has closed.
+        //
+        // The countdown runs from the window's FIRST day, not from the day
+        // after the due date. It used to start a day late, which made the
+        // digest contradict itself: "Due today" on Wednesday, then "3 days
+        // left" on Thursday. A window is a window on every one of its days.
+        const left = windowLeft(i.dueDate, today, windowOf(i));
+        if (left > 1) graced.set(i.id, left);
+        // left === 1 is the last day of the window, which genuinely IS "due
+        // today", so it renders as a plain item with no countdown.
+        if (left >= 1) b.todayish.push(i);
+        else b.overdue.push(i);
       } else {
-        b.todayish.push(i); // today, or undated
+        b.todayish.push(i); // undated
       }
     }
   }
@@ -212,11 +218,11 @@ export function buildDigestMessage(
       const od = [...overdue]
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate)) // oldest first
         .map((i) => {
-          // Measured from the end of any grace window, not from the due date.
-          // Grace moves the deadline, so counting from the due date restated
-          // the slack as lateness: one day past a 6-day grace read as
-          // "7 days late".
-          const days = Math.max(1, daysBetween(i.dueDate, today) - slackOf(i));
+          // Measured from the END of the window, not from the due date. The
+          // window IS the deadline, so counting from the due date restated the
+          // slack as lateness: one day past a 6-day window read as "7 days
+          // late".
+          const days = daysLate(today, i.dueDate, windowOf(i));
           return `• [${i.title}](${i.url}) — ${days} day${days === 1 ? "" : "s"} late${mk(i)}`;
         });
       parts.push(`⏰ *Past due (${overdue.length})*`, ...od);
@@ -228,12 +234,11 @@ export function buildDigestMessage(
         ...todayish.map((i) => {
           const left = graced.get(i.id);
           if (!left) return `• [${i.title}](${i.url})${mk(i)}`;
-          // A graced chore is NOT due today, so it says the date it was really
-          // due. It also says how much slack is left, because otherwise the last
-          // graced day looks identical to the first and the chore simply snaps
-          // to "4 days late" the next morning. Grace should taper, not cliff.
-          // Just the time remaining. The due date and the word "grace" were
-          // both noise once the glyph already says what this is.
+          // Inside its window: show only the time remaining. Without a
+          // countdown the last day of a window looks identical to the first
+          // and the chore snaps straight to "4 days late" the next morning.
+          // The due date and the word "grace" were both noise once the glyph
+          // says what this is.
           return (
             `• ⏳ [${i.title}](${i.url}) — ${left} day${left === 1 ? "" : "s"} left${mk(i)}`
           );
@@ -341,15 +346,6 @@ export function buildAllClearMessage(today) {
     components: [], // drop the dropdowns; there is nothing left to act on
     allowed_mentions: { parse: [] },
   };
-}
-
-// Whole days between two YYYY-MM-DD dates (UTC midnights, so DST can't skew it).
-function daysBetween(from, to) {
-  const ms = (s) => {
-    const [y, m, d] = s.split("-").map(Number);
-    return Date.UTC(y, m - 1, d);
-  };
-  return Math.round((ms(to) - ms(from)) / 86_400_000);
 }
 
 // Who cleared something that was on TODAY's board, by name.

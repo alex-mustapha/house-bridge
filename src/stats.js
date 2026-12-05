@@ -20,23 +20,31 @@
 
 import { localDate } from "./recurring.js";
 import { byDayFromIssues, choreStreak } from "./streak.js";
+import { choreOutcome, windowDaysFor } from "./window.js";
 
 function shiftDays(now, n) {
   return new Date(now.getTime() - n * 86_400_000);
 }
 const eastern = (d) => localDate(d).ymd;
-const daysBetween = (a, b) => {
-  const p = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
-  return Math.round((p(a) - p(b)) / 86_400_000);
-};
 
 // An outcome per issue, so every consumer below branches the same way.
-function outcomeOf(i) {
-  if (i.state?.type === "canceled") return { kind: "canceled" };
-  const completed = i.completedAt ? eastern(new Date(i.completedAt)) : null;
-  if (!completed) return { kind: "missed" };
-  if (completed <= i.dueDate) return { kind: "onTime" };
-  return { kind: "late", daysLate: Math.max(1, daysBetween(completed, i.dueDate)) };
+//
+// The deadline is the end of the chore's WINDOW, not its due date — the one
+// definition lives in ./window.js and is shared with the digest, the stored
+// chore_log status and the monthly review. Before that was shared, this file
+// measured from the due date alone and reported 82 of 146 in-window
+// completions as late; Laundry read 20% on time when it was really ~93%.
+//
+// `windowByTitle` is optional. Without it every window is 0 and the due date
+// is the deadline, which is the old behaviour.
+function outcomeOf(i, windowByTitle, asOf) {
+  return choreOutcome({
+    completedYmd: i.completedAt ? eastern(new Date(i.completedAt)) : null,
+    dueDate: i.dueDate,
+    today: asOf,
+    stateType: i.state?.type,
+    windowDays: windowDaysFor(i.title, windowByTitle, i.dueDate),
+  });
 }
 
 const blank = () => ({
@@ -69,7 +77,7 @@ function finish(a) {
   return { ...a, onTimePct, completionPct, avgLate };
 }
 
-export function computeStats(issues, now) {
+export function computeStats(issues, now, windowByTitle) {
   const day = (n) => eastern(shiftDays(now, n));
   // The recap covers a *finished* week ending yesterday, so every day in it is
   // final — anything unresolved is a miss, with no "but today isn't over"
@@ -78,12 +86,23 @@ export function computeStats(issues, now) {
   const prev = { from: day(14), to: day(8) };
   const inWindow = (i, w) => i.dueDate && i.dueDate >= w.from && i.dueDate <= w.to;
 
+  // Judged as of TODAY, not as of the end of the recap week. A chore due
+  // inside the week whose window is still open has not failed yet — it is not
+  // yet judgeable, so it is left out of the tally entirely rather than scored
+  // as a miss. Without this, giving a chore a window would manufacture a false
+  // miss every time the week boundary landed mid-window.
+  //
+  // For a chore with no window this is identical to the old behaviour: its
+  // window closes on its due date, which is already in the past.
+  const asOf = day(0);
+
   const tally = (w) => {
     const acc = {};
     const house = blank();
     for (const i of issues) {
       if (!inWindow(i, w)) continue;
-      const o = outcomeOf(i);
+      const o = outcomeOf(i, windowByTitle, asOf);
+      if (o.kind === "open") continue; // window still running
       add(house, i, o);
       const who = i.assignee?.name;
       if (!who) continue; // unassigned chores count for the household, not a person
@@ -121,7 +140,7 @@ export function computeStats(issues, now) {
   // What actually slipped, named — cancellations excluded, since choosing not
   // to do something isn't the same as letting it rot.
   const missed = issues
-    .filter((i) => inWindow(i, cur) && outcomeOf(i).kind === "missed")
+    .filter((i) => inWindow(i, cur) && outcomeOf(i, windowByTitle, asOf).kind === "missed")
     .map((i) => ({ title: i.title, who: i.assignee?.name || "Unassigned", dueDate: i.dueDate }))
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
@@ -131,7 +150,7 @@ export function computeStats(issues, now) {
   const repeats = {};
   for (const i of issues) {
     if (!i.dueDate || i.dueDate > cur.to) continue;
-    if (outcomeOf(i).kind !== "missed") continue;
+    if (outcomeOf(i, windowByTitle, asOf).kind !== "missed") continue;
     (repeats[i.title] ||= { title: i.title, n: 0, lastDue: "" });
     repeats[i.title].n++;
     if (i.dueDate > repeats[i.title].lastDue) repeats[i.title].lastDue = i.dueDate;

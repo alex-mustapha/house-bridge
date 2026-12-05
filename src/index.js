@@ -61,7 +61,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { rotationMemberNames, graceByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -1227,9 +1227,9 @@ async function buildDigestPayload(env) {
     return [];
   });
 
-  // Per-template grace periods. Looked up from the templates because the
+  // Per-template completion windows. Looked up from the templates because the
   // spawned copies deliberately do not carry description directives.
-  const grace = await graceByTitle(env);
+  const windows = await windowByTitle(env);
 
   // The household, for chores labelled `both`: same source rotation uses, so
   // there is no new config to keep in step.
@@ -1261,7 +1261,7 @@ async function buildDigestPayload(env) {
   let level = null;
   let withMenu = null;
   for (const lvl of LEVELS) {
-    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, graceByTitle: grace, members });
+    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, windowByTitle: windows, members });
     withMenu = { ...msg, components };
     level = lvl.label;
     if (digestBytes(withMenu) <= DIGEST_BUDGET_BYTES) break;
@@ -1478,5 +1478,9 @@ async function postScoreboard(env, force) {
   if (!teamId || !url) return;
   const since = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
   const history = await fetchChoreHistory(env, teamId, since);
-  await postToDiscord(url, buildScoreboardMessage(computeStats(history, now)));
+  // Windows make the recap agree with the digest about what "late" means.
+  // Without them this file measured from the due date and reported slack as
+  // failure — see ./window.js.
+  const windows = await windowByTitle(env);
+  await postToDiscord(url, buildScoreboardMessage(computeStats(history, now, windows)));
 }

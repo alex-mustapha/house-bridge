@@ -29,9 +29,10 @@
 //     week: even | odd      which week for biweekly (default even/0)
 //     week: 0 | 1 | 2       which week for triweekly (default 0)
 //     dueafter: 2           due date N days out (default today)
-//     grace: 2              N days of slack before it counts as past due in the
-//                           digest (still shows its real due date; lateness in
-//                           the stats is unchanged)
+//     window: 2             the chore may be done from its due date through N
+//                           days after; the END of that span is the deadline
+//                           everywhere (digest, recap, chore_log, insights).
+//                           `grace: 2` is the older name for the same thing.
 //     count: 3              "anyday" chore: times/week on auto-spread days
 //     estimate: 30m         time (e.g. 30m, 1h30m); weekly balance is by time
 //     effort: 1..5          difficulty (1 easiest, 5 hardest); scales the balance
@@ -71,6 +72,7 @@ import {
 import { choresProject, choresTeam, recurringProject } from "./config.js";
 import { getActivePauses, pausesOn, markPauseCleared } from "./pauses.js";
 import { getWeightResolver } from "./weights.js";
+import { daysToWeekEnd } from "./window.js";
 
 const MON_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SCHEDULE_MARKER = "🔁 **Schedule**";
@@ -191,7 +193,7 @@ export function parseDuration(s) {
 // week/dueafter/opposite/start/end/count/estimate live in the description;
 // parsed then stripped. (Months come from labels only.)
 const DESC_DIRECTIVE_RE =
-  /^\s*(week|dueafter|opposite|same|start|end|count|estimate|effort|every|assign|grace)\s*:/i;
+  /^\s*(week|dueafter|opposite|same|start|end|count|estimate|effort|every|assign|window|grace)\s*:/i;
 export function parseDescriptionConfig(description) {
   const cfg = {};
   if (!description) return cfg;
@@ -224,11 +226,16 @@ export function parseDescriptionConfig(description) {
   }
   const da = description.match(/^\s*dueafter\s*:\s*(\d{1,3})\s*$/im);
   if (da) cfg.dueAfterDays = parseInt(da[1], 10);
-  // grace: N -> N days of slack after the due date before the chore is called
-  // past due. It still DISPLAYS its real due date, and lateness in the stats is
-  // still measured from that date — this only moves it out of the digest's
-  // past-due section, which is a pressure signal, not a record.
-  const gr = description.match(/^\s*grace\s*:\s*(\d{1,2})\s*$/im);
+  // window: N -> the chore may be completed any time from its due date through
+  // N days after it. The END of that span is the deadline, everywhere: the
+  // digest, the recap, the stored chore_log status and the monthly review all
+  // read it through ./window.js.
+  //
+  // `grace: N` is the older spelling of the same thing and still parses. The
+  // name was the bug: it read as "forgiveness for being late", so every
+  // surface except the digest kept measuring lateness from the due date and
+  // filed in-window completions as late (82 of 146 of them, as of 2026-12-05).
+  const gr = description.match(/^\s*(?:window|grace)\s*:\s*(\d{1,2})\s*$/im);
   if (gr) cfg.graceDays = Math.max(0, Math.min(30, parseInt(gr[1], 10)));
   // opposite: <chore title> -> assign the other member from that chore this run
   const opp = description.match(/^\s*opposite\s*:\s*(.+)$/im);
@@ -778,13 +785,22 @@ export async function runWeek(env, opts = {}) {
         if (!n.dueDate || n.dueDate >= todayYmd || !isOpen(n)) continue;
         const c = defs.find((x) => x.teamId === teamId && x.title === n.title);
         if (!c || (c.onExisting || defaultOnMiss(c)) !== "replace") continue;
-        // A template's own `grace:` EXTENDS the global window and never shortens
-        // it: archiving a chore the digest is still presenting as "not yet late"
-        // would be two surfaces contradicting each other. The +1 is because the
-        // digest graces through day N inclusive while the sweep fires AT its
-        // threshold, so a bare max() would archive on the last graced day.
-        const grace = Math.max(sweepGrace, (c.graceDays || 0) + 1);
-        if (daysLate(n.dueDate) < grace) continue; // still inside the grace window
+        // A template's own window EXTENDS the global sweep window and never
+        // shortens it: archiving a chore the digest is still presenting as "not
+        // yet late" would be two surfaces contradicting each other. The +1 is
+        // because the digest counts through day N inclusive while the sweep
+        // fires AT its threshold, so a bare max() would archive on the last
+        // usable day.
+        //
+        // Multiple-per-week chores are judged at the end of their week, so
+        // their effective window grows as the week runs out — the same
+        // `toPeriodEnd` rule windowByTitle hands to the digest.
+        const ownWindow = Math.max(
+          c.graceDays || 0,
+          runsMultiplePerWeek(c) ? daysToWeekEnd(n.dueDate) : 0,
+        );
+        const grace = Math.max(sweepGrace, ownWindow + 1);
+        if (daysLate(n.dueDate) < grace) continue; // still inside the window
         toArchive.push(n.id);
         // Pinned / per-weekday / `opposite:` chores already have their owner
         // decided, so there's nothing for rotation to hand away.
@@ -1420,7 +1436,6 @@ export function defaultOnMiss(c) {
 // exists for. Keyed on the same cadence threshold as defaultOnMiss — note it
 // uses the CADENCE, not the miss policy, so an explicit `on-miss` label on a
 // weekly chore doesn't accidentally promote it into the preview.
-// title (lowercased) -> grace days, for every template that sets `grace:`.
 //
 // The digest renders GENERATED chores, and stripDescription deliberately keeps
 // directives out of the spawned copy, so the grace has to be looked up from the
@@ -1450,14 +1465,32 @@ export async function rotationMemberNames(env) {
   }
 }
 
-export async function graceByTitle(env) {
+// title -> window spec, consumed through `windowDaysFor` in ./window.js.
+//
+// `toPeriodEnd` is set for any chore that runs more than once per week. Those
+// have a 2-day gap between occurrences, so a fixed window can never exceed 1
+// day and every day-shift reads as lateness. Their real requirement is "three
+// dinners this week", so the deadline is the end of the week.
+// More than one occurrence per week. Both the window calculation and the sweep
+// need this, and they MUST agree: if the digest keeps a chore visible until the
+// end of the week but the sweep archives it on day 2, the two surfaces
+// contradict each other on screen.
+export const runsMultiplePerWeek = (c) =>
+  ["weekly", "biweekly", "triweekly"].includes(c?.cadence) && (c?.days?.length || 0) > 1;
+
+export async function windowByTitle(env) {
   const out = new Map();
   try {
     for (const c of await buildDefs(env)) {
-      if (c.graceDays) out.set((c.title || "").toLowerCase(), c.graceDays);
+      const multiPerWeek = runsMultiplePerWeek(c);
+      if (!c.graceDays && !multiPerWeek) continue;
+      out.set((c.title || "").toLowerCase(), {
+        days: c.graceDays || 0,
+        toPeriodEnd: multiPerWeek,
+      });
     }
   } catch (e) {
-    console.error("graceByTitle failed (grace periods ignored):", e.message);
+    console.error("windowByTitle failed (windows ignored, due date is the deadline):", e.message);
   }
   return out;
 }

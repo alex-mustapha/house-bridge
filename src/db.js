@@ -4,7 +4,8 @@
 import { getTeamId, fetchChoreHistory } from "./linear.js";
 import { choresTeam } from "./config.js";
 import { choreStreak, statusResolved } from "./streak.js";
-import { localDate } from "./recurring.js";
+import { localDate, windowByTitle } from "./recurring.js";
+import { choreOutcome, windowDaysFor, STATUS_OF_KIND } from "./window.js";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS chore_log (
   id TEXT PRIMARY KEY,
@@ -22,14 +23,13 @@ async function ensureSchema(env) {
 
 // on_time / late / missed / open. Completion is compared in Eastern (not UTC),
 // so an evening-of-the-due-day finish counts as on time.
-// `canceled` is its own outcome on purpose: a chore you decided not to do is
-// neither work completed nor work missed. Folding it into either misreports
-// what happened — counting it done inflates the record, counting it missed
-// punishes a deliberate call.
-function statusOf(completedYmd, dueDate, today, stateType) {
-  if (stateType === "canceled") return "canceled";
-  if (completedYmd) return completedYmd <= dueDate ? "on_time" : "late";
-  return dueDate < today ? "missed" : "open";
+//
+// The deadline is the END of the chore's window, not its due date — see
+// ./window.js, which every surface shares. `windowDays` of 0 (no `window:`/
+// `grace:` directive) makes the due date the deadline, as before.
+function statusOf(completedYmd, dueDate, today, stateType, windowDays = 0) {
+  const o = choreOutcome({ completedYmd, dueDate, today, stateType, windowDays });
+  return STATUS_OF_KIND[o.kind];
 }
 
 // Snapshot the last 30 days of chore outcomes into D1, upserting by issue id so
@@ -47,6 +47,12 @@ export async function logChores(env) {
   );
   if (!history.length) return;
 
+  // Windows per template. Re-reading them on every weekly run is deliberate:
+  // the upsert below rewrites the status of the last 30 days, so changing a
+  // `window:` directive reclassifies the history it applies to instead of
+  // leaving old rows judged by the old rule.
+  const windows = await windowByTitle(env);
+
   const now = new Date().toISOString();
   const stmts = history.map((h) => {
     const completedYmd = h.completedAt ? localDate(new Date(h.completedAt)).ymd : null;
@@ -62,7 +68,13 @@ export async function logChores(env) {
       h.assignee?.name || null,
       h.dueDate,
       completedYmd,
-      statusOf(completedYmd, h.dueDate, today, h.state?.type),
+      statusOf(
+        completedYmd,
+        h.dueDate,
+        today,
+        h.state?.type,
+        windowDaysFor(h.title, windows, h.dueDate),
+      ),
       now,
     );
   });

@@ -165,31 +165,54 @@ Markers that protect manual intent (labels on the generated chore, not the templ
 - `/digest?dry=1` reports the resolved `members`, because an empty list silently disables the
   feature and renders an identical-looking digest.
 
-`grace: N` (template description directive):
-- N days of slack after the due date before the digest calls a chore **past due**. Past due is a
-  PRESSURE signal; flagging a chore that genuinely has slack the morning after it is due is noise
-  that teaches you to ignore the whole section.
-- It changes **which bucket the chore sits in, nothing else**. The chore still appears, still shows
-  its real due date (`— due Fri Oct 16`, so "inside its grace" never reads as "due today"), and
-  the recap/insights still measure lateness from the due date. Don't be tempted to make grace
-  rewrite the stats: the insights' wrong-weekday rule depends on that lateness signal.
-- `grace: 2` gives **two usable days** (`daysLate <= N`), so day 3 is past due.
-- It renders in **Today**, marked `⏳`, showing only the time left: `2 days left`,
-  `1 day left`. The due date and the word "grace" were both dropped as noise once the glyph says
-  what the line is. A separate "in grace" section was considered and rejected: it costs a header,
-  and it re-creates the callout the feature exists to avoid.
-- **Lateness is measured from the END of grace, not the due date.** The two readouts have to meet
-  without a jump: `2 days left` → `1 day left` → `1 day late`. Counting from the due date restated
-  the slack as lateness, so one day past a 6-day grace read as "7 days late". The subtraction is
-  clamped at 1, so a chore that has just exhausted its grace is never "0 days late". An ungraced
-  chore is unaffected — its due date IS its deadline.
+`window: N` (template description directive; `grace: N` is the older spelling and still parses):
+- The chore may be completed any time **from its due date through N days after it**, so
+  `window: 2` gives three usable days and day 4 is past due. The **end of that span is the
+  deadline, everywhere**.
+- **There is exactly one definition of this, in `src/window.js`.** `db.js` (what gets written to
+  `chore_log.status`), `stats.js` (the weekly recap), `insights.js` (the monthly review) and
+  `discord.js` (the daily digest) all go through it. Do not add a fifth.
+- **The old name was the bug.** `grace:` read as "forgiveness for being late", so every surface
+  except the digest kept measuring from the due date and filed in-window completions as *late*. On
+  2026-12-05 that was **82 of 146** stored `late` outcomes; Laundry showed 20% on time when it was
+  really ~93%, and the insights kept flagging it. Earlier revisions of this very section instructed
+  "don't be tempted to make grace rewrite the stats" — that instruction was wrong.
+- **The countdown runs from the window's first day**, including the due date itself: `5 days left`
+  → `2 days left` → *due today* → `1 day late` → `4 days late`. One continuous readout. It used to
+  start a day late, so the digest said "Due today" on Wednesday and "3 days left" on Thursday,
+  contradicting itself.
+- **The last day renders plain, not as `1 day left`.** That day IS the deadline, and the plain form
+  is the one that reads as one. `⏳` is reserved for days with slack after them. A separate "in
+  window" section was considered and rejected: it costs a header and re-creates the callout the
+  feature exists to avoid.
+- Lateness is clamped at 1, so a chore that has just exhausted its window is never "0 days late".
+  A chore with no window is unaffected — its due date IS its deadline.
 - The digest renders GENERATED chores and `stripDescription` keeps directives out of the spawned
-  copy, so grace is looked up from the template at render time via `graceByTitle(env)` — same
+  copy, so windows are looked up from the template at render time via `windowByTitle(env)` — same
   approach as `frequentChoreTitles`. On failure it returns an empty map: noisier, never wrong.
-- **The sweep honours it too**, as `max(SWEEP_GRACE_DAYS, graceDays + 1)`. A template's grace can
+- **The recap excludes a still-open window rather than scoring it.** `computeStats` judges as of
+  *today*, not as of the end of the recap week, and skips any chore whose window is still running.
+  Without that, giving a chore a window would manufacture a false miss every time the week boundary
+  landed mid-window. A chore with no window is unaffected: its window closed on its due date.
+- **The sweep honours it too**, as `max(SWEEP_GRACE_DAYS, ownWindow + 1)`. A template's window can
   only EXTEND the archive window, never shorten it — archiving a chore the digest is still
   presenting as "not yet late" would be two surfaces contradicting each other. The `+1` is because
-  the digest graces through day N inclusive while the sweep fires AT its threshold.
+  the digest counts through day N inclusive while the sweep fires AT its threshold.
+
+`toPeriodEnd`: chores that run more than once a week
+- Cook Dinner and Clean the Kitchen are Mon/Wed/Fri; Brush Nero is Sun/Tue/Thu. The gap between
+  occurrences is 2 days, so **a fixed window can never exceed 1** and every day-shift reads as
+  lateness. Clean bathrooms, once a week, can have 6.
+- `windowByTitle` therefore sets `toPeriodEnd` on any chore with more than one weekday, which
+  stretches its window to the **end of that week** (weeks end Sunday, matching the `anyday`
+  convention in `recurring.js` — a weekly chore with no weekday label is due Sunday, "once, due
+  end of week"). A Thursday dinner satisfies Wednesday's slot, because the week still got its
+  three dinners. **A week that ends short still records a miss.**
+- `toPeriodEnd` only ever EXTENDS: a Sunday occurrence has 0 days left in its week, so an explicit
+  `window: 5` is kept. Adding weekdays to a chore must not silently revoke its window.
+- `runsMultiplePerWeek` is shared by `windowByTitle` and the sweep deliberately. They must agree:
+  if the digest keeps a chore visible until Sunday and the sweep archives it on day 2, the two
+  surfaces contradict each other on screen.
 
 Digest: a finished person must NOT disappear
 - Completing everything used to remove that person's heading from the digest entirely, because
