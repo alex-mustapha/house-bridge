@@ -62,6 +62,7 @@ import {
   getIssueByIdentifier,
   getTodoStateId,
   getProjectId,
+  fetchRollingContext,
   fetchSpawned,
   fetchRecentSpawned,
   fetchTemplatesForAnnotation,
@@ -72,7 +73,9 @@ import {
 import { choresProject, choresTeam, recurringProject } from "./config.js";
 import { getActivePauses, pausesOn, markPauseCleared } from "./pauses.js";
 import { getWeightResolver } from "./weights.js";
-import { daysToWeekEnd } from "./window.js";
+import { daysToWeekEnd, addDays } from "./window.js";
+import { nextRollingDue, nextRollingAssignee } from "./rolling.js";
+import { claimCreate, releaseCreateClaim } from "./db.js";
 
 const MON_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const SCHEDULE_MARKER = "🔁 **Schedule**";
@@ -193,7 +196,7 @@ export function parseDuration(s) {
 // week/dueafter/opposite/start/end/count/estimate live in the description;
 // parsed then stripped. (Months come from labels only.)
 const DESC_DIRECTIVE_RE =
-  /^\s*(week|dueafter|opposite|same|start|end|count|estimate|effort|every|assign|window|grace)\s*:/i;
+  /^\s*(week|dueafter|opposite|same|start|end|count|estimate|effort|every|assign|window|grace|days)\s*:/i;
 export function parseDescriptionConfig(description) {
   const cfg = {};
   if (!description) return cfg;
@@ -218,6 +221,24 @@ export function parseDescriptionConfig(description) {
     if (unit === "m") cfg.intervalMonths = n;
     else cfg.intervalDays = unit === "w" ? n * 7 : n;
   }
+  // days: rhythm | required -> what the chore's weekday labels MEAN.
+  //
+  //   required (default)  something outside the house sets the day: bin
+  //                       collection, a robot's run days, a real deadline.
+  //                       Missing that day is a genuine failure.
+  //   rhythm              the days are a beat someone chose to spread load, so
+  //                       the chore is judged at the END of its period instead.
+  //                       Cook Dinner on Mon/Wed/Fri: a Thursday dinner
+  //                       satisfies Wednesday's slot, because the week still
+  //                       got its three dinners.
+  //
+  // DECLARED, not inferred. This used to be guessed from "has more than one
+  // weekday", which handed `Prep for Cooper` (Sun/Tue/Fri — the robot's run
+  // days) a window stretching to Sunday. Nothing in the data tells those two
+  // cases apart; only whoever set the template up knows. Defaulting to
+  // `required` means an un-migrated template cannot gain a window silently.
+  const dm = description.match(/^\s*days\s*:\s*(rhythm|required)\s*$/im);
+  if (dm) cfg.dayMode = dm[1].toLowerCase();
   // week phase for biweekly (even/odd) and triweekly (0/1/2).
   const weekLine = description.match(/^\s*week\s*:\s*(even|odd|\d+)\s*$/im);
   if (weekLine) {
@@ -469,6 +490,14 @@ export function isDueToday(chore, now) {
 // mention of it; `paused` had the same problem a day earlier. Add a scheduling
 // directive here and all three surfaces pick it up at once.
 export function scheduleFromConfig(config, descCfg) {
+  // `every:` is a self-contained cadence. Deriving it HERE rather than only in
+  // buildDefs matters: describeSchedule, summarizeTemplate and annotateTemplates
+  // all build their shape through this function, and without it a rolling
+  // template described as "—". Idempotent, so buildDefs setting it first is
+  // harmless.
+  if (!config.cadence && (descCfg?.intervalDays || descCfg?.intervalMonths)) {
+    config = { ...config, cadence: descCfg.intervalMonths ? "month-interval" : "interval" };
+  }
   // "anyday": a weekly-family chore with no weekday label runs `count` times
   // per week on auto-spread days (default once, due Sunday).
   const weeklyFamily = ["weekly", "biweekly", "triweekly"].includes(config.cadence);
@@ -484,6 +513,11 @@ export function scheduleFromConfig(config, descCfg) {
     intervalDays: descCfg.intervalDays,
     intervalMonths: descCfg.intervalMonths,
     dom: config.dom,
+    // What the weekday labels mean, and whether this chore has a day at all.
+    // Both live here so /describe, annotateTemplates and buildDefs cannot
+    // disagree — that has happened three times in this file.
+    dayMode: descCfg.dayMode === "rhythm" ? "rhythm" : "required",
+    rolling: !(config.days && config.days.length) && !!(descCfg.intervalDays || descCfg.intervalMonths),
     graceDays: descCfg.graceDays,
     weekdaysOnly: config.weekdaysOnly,
     months: config.months,
@@ -508,13 +542,12 @@ async function buildDefs(env) {
     for (const t of templates) {
       const { config, passthroughLabelIds } = parseLabelConfig(t.labels?.nodes || []);
       const descCfg = parseDescriptionConfig(t.description);
-      // `every:` is a self-contained cadence — no frequency label needed, but it
-      // must have a `start:` anchor to count the interval from.
+      // `every:` is a self-contained cadence: no frequency label needed, and no
+      // `start:` anchor either. A rolling chore counts from its last COMPLETION,
+      // so demanding a start date was asking for an anchor the model no longer
+      // uses — and it silently skipped the template when it was missing.
+      // `start:` keeps only its "not before this date" meaning.
       if ((descCfg.intervalDays || descCfg.intervalMonths) && !config.cadence) {
-        if (!descCfg.start) {
-          console.warn(`Template "${t.title}" uses every: but has no start: anchor — skipping.`);
-          continue;
-        }
         config.cadence = descCfg.intervalMonths ? "month-interval" : "interval";
       }
       if (!config.cadence) {
@@ -704,6 +737,12 @@ export async function runWeek(env, opts = {}) {
   for (let d = 0; d < horizonDays; d++) {
     const L = localDate(new Date(base.getTime() + d * 86_400_000));
     for (const c of defs) {
+      // Rolling chores have no calendar days to land on: exactly one instance
+      // exists at a time and the next is created when the last is COMPLETED
+      // (see `runRolling`). Materializing them here would put a second copy on
+      // the board next to the live one, which is the pile-up the whole model
+      // exists to avoid.
+      if (c.rolling) continue;
       if (!c.teamId || !isDueToday(c, new Date(`${L.ymd}T12:00:00Z`))) continue;
       const dueDate = c.dueAfterDays
         ? new Date(Date.UTC(L.year, L.month - 1, L.dom) + c.dueAfterDays * 86_400_000)
@@ -732,6 +771,12 @@ export async function runWeek(env, opts = {}) {
   const accumulatingTitles = new Set(
     defs.filter((c) => c.teamId && accumulates(c)).map((c) => `${c.teamId}::${c.title}`),
   );
+  // Rolling instances are never in `correctKeys` — nothing plans them — so
+  // without this the reconcile pass would read every one of them as a stale
+  // copy left behind by a schedule change and archive it the next morning.
+  const rollingTitles = new Set(
+    defs.filter((c) => c.teamId && c.rolling).map((c) => `${c.teamId}::${c.title}`),
+  );
   // A template that just got the `paused` label drops out of generation; its
   // already-materialized future, not-yet-started copies must be retracted too.
   const pausedTitles = await pausedTemplateTitles(env);
@@ -744,6 +789,7 @@ export async function runWeek(env, opts = {}) {
       if (pausedTitles.has(key)) { toReconcile.push(n.id); continue; } // template now paused
       if (!titlesWithDef.has(key)) continue; // no template -> leave it
       if (accumulatingTitles.has(key)) continue; // may be a make-up
+      if (rollingTitles.has(key)) continue; // scheduled from completion, not the calendar
       // Deliberately moved by `/chores snooze`. A snoozed chore sits on a date
       // its template never generates, which is indistinguishable from a stale
       // copy left behind by a schedule change — so without this marker the next
@@ -785,6 +831,12 @@ export async function runWeek(env, opts = {}) {
         if (!n.dueDate || n.dueDate >= todayYmd || !isOpen(n)) continue;
         const c = defs.find((x) => x.teamId === teamId && x.title === n.title);
         if (!c || (c.onExisting || defaultOnMiss(c)) !== "replace") continue;
+        // Nothing rolling is swept. Archiving it would destroy the only record
+        // of the cycle AND leave the title with no live instance, so the next
+        // one would be scheduled from a completion that never happened. Being
+        // overdue is how a rolling chore is supposed to look; `cost-a-cycle` is
+        // the consequence, not an archive.
+        if (c.rolling) continue;
         // A template's own window EXTENDS the global sweep window and never
         // shortens it: archiving a chore the digest is still presenting as "not
         // yet late" would be two surfaces contradicting each other. The +1 is
@@ -792,12 +844,12 @@ export async function runWeek(env, opts = {}) {
         // fires AT its threshold, so a bare max() would archive on the last
         // usable day.
         //
-        // Multiple-per-week chores are judged at the end of their week, so
-        // their effective window grows as the week runs out — the same
-        // `toPeriodEnd` rule windowByTitle hands to the digest.
+        // A `days: rhythm` chore is judged at the end of its week, so its
+        // effective window grows as the week runs out — the same `toPeriodEnd`
+        // rule windowByTitle hands to the digest.
         const ownWindow = Math.max(
           c.graceDays || 0,
-          runsMultiplePerWeek(c) ? daysToWeekEnd(n.dueDate) : 0,
+          judgedAtPeriodEnd(c) ? daysToWeekEnd(n.dueDate) : 0,
         );
         const grace = Math.max(sweepGrace, ownWindow + 1);
         if (daysLate(n.dueDate) < grace) continue; // still inside the window
@@ -1036,7 +1088,23 @@ export async function runWeek(env, opts = {}) {
   const archives = [...toArchive, ...toReconcile];
   const maxCreates = Math.max(1, parseInt(env.GEN_MAX_CREATES || "40", 10) || 40);
   const budget = Math.max(0, maxCreates - archives.length);
-  for (const id of archives) await archiveIssue(env, id);
+  // Archiving an occurrence must hand its claim back. Reconcile archives a
+  // chore whose template moved it off that day — and a template can move back,
+  // or a sweep can clear a date the schedule still produces. A claim that
+  // outlives the occurrence it stood for would make that date unfillable, and
+  // the gap would be silent: generation would log nothing and create nothing.
+  const claimOf = (id) => {
+    for (const teamId of teamIds) {
+      const n = (ctx.spawned[teamId] || []).find((x) => x.id === id);
+      if (n?.dueDate) return `${teamId}::${n.title}@${n.dueDate}`;
+    }
+    return null;
+  };
+  for (const id of archives) {
+    const key = claimOf(id);
+    await archiveIssue(env, id);
+    if (key) await releaseCreateClaim(env, key);
+  }
 
 
   // REPAIR `opposite:` PAIRS.
@@ -1148,6 +1216,18 @@ export async function runWeek(env, opts = {}) {
   let capped = false;
   for (const e of toCreate) {
     if (created >= budget) { capped = true; break; }
+    // Dedup-by-read is not enough. Reading the existing occurrences into a Set
+    // and then creating leaves a window in which a second concurrent run has
+    // read the same Set and also creates — which is where CHO-584/585,
+    // CHO-586/588 and CHO-587/589 came from, three duplicate pairs within 1.5
+    // seconds, because a template edit fires `runWeek` from the webhook while
+    // the cron's run is still in flight. The claim is atomic and free (D1 is a
+    // binding, not a subrequest), so it closes the window the Set cannot.
+    const claimKey = `${e.c.teamId}::${e.c.title}@${e.dueDate}`;
+    if (!(await claimCreate(env, claimKey))) {
+      console.log(`Skipped ${e.c.title} due ${e.dueDate}: another run claimed it.`);
+      continue;
+    }
     const result = await createIssue(env, {
       teamId: e.c.teamId,
       title: e.c.title,
@@ -1161,6 +1241,10 @@ export async function runWeek(env, opts = {}) {
     if (result?.success) {
       created++;
       console.log(`Created recurring chore: ${e.c.title} (${result.issue?.identifier}) due ${e.dueDate}`);
+    } else {
+      // Hand the claim back, or a transient Linear failure would wedge that
+      // (title, date) shut forever — the next run would skip it as claimed.
+      await releaseCreateClaim(env, claimKey);
     }
   }
   // Idempotent: existing occurrences are skipped, so re-runs only fill in gaps.
@@ -1471,18 +1555,24 @@ export async function rotationMemberNames(env) {
 // have a 2-day gap between occurrences, so a fixed window can never exceed 1
 // day and every day-shift reads as lateness. Their real requirement is "three
 // dinners this week", so the deadline is the end of the week.
-// More than one occurrence per week. Both the window calculation and the sweep
-// need this, and they MUST agree: if the digest keeps a chore visible until the
-// end of the week but the sweep archives it on day 2, the two surfaces
-// contradict each other on screen.
-export const runsMultiplePerWeek = (c) =>
-  ["weekly", "biweekly", "triweekly"].includes(c?.cadence) && (c?.days?.length || 0) > 1;
+// Judged at the end of its period rather than on its day. Both the window
+// calculation and the sweep need this, and they MUST agree: if the digest keeps
+// a chore visible until the end of the week but the sweep archives it on day 2,
+// the two surfaces contradict each other on screen.
+//
+// Reads the template's DECLARATION (`days: rhythm`). It used to infer this from
+// "has more than one weekday", which was wrong for `Prep for Cooper`
+// (Sun/Tue/Fri are the robot's run days, not a spread I chose) — that chore got
+// a window running to Sunday, so a Tuesday prep counted as fine until the
+// weekend even though the robot had already run. See ./rolling.js.
+export const judgedAtPeriodEnd = (c) =>
+  c?.dayMode === "rhythm" && ["weekly", "biweekly", "triweekly"].includes(c?.cadence);
 
 export async function windowByTitle(env) {
   const out = new Map();
   try {
     for (const c of await buildDefs(env)) {
-      const multiPerWeek = runsMultiplePerWeek(c);
+      const multiPerWeek = judgedAtPeriodEnd(c);
       if (!c.graceDays && !multiPerWeek) continue;
       out.set((c.title || "").toLowerCase(), {
         days: c.graceDays || 0,
@@ -1633,13 +1723,22 @@ function describeBase(c) {
   // Only meaningful for the monthly family, which is also the only place
   // targetDayOfMonth is consulted.
   const wdOnly = c.weekdaysOnly ? ", weekdays only" : "";
+  // Appended to any weekday-bearing cadence whose days are a chosen beat
+  // rather than a requirement, so /describe and the template comment both say
+  // which it is instead of leaving it to be inferred from the weekday list.
+  const beat = c.dayMode === "rhythm" ? " (rhythm — judged at the end of the week)" : "";
   switch (c.cadence) {
     case "daily": return "Every day";
-    case "interval": return `Every ${c.intervalDays} days${c.start ? ` from ${c.start}` : ""}`;
-    case "month-interval": return `Every ${c.intervalMonths} month${c.intervalMonths === 1 ? "" : "s"}${c.start ? ` from ${c.start}` : ""}`;
-    case "weekly": return `Weekly on ${days || "—"}`;
-    case "biweekly": return `Every other week on ${days || "—"}`;
-    case "triweekly": return `Every 3 weeks on ${days || "—"}`;
+    // `every:` means ROLLING: the clock starts when the chore was last
+    // completed, not on a calendar grid. `start:` keeps its other meaning —
+    // first eligible date — so it is reported as a floor, not as the anchor.
+    case "interval":
+      return `Every ${c.intervalDays} days from last completion${c.start ? ` (not before ${c.start})` : ""}`;
+    case "month-interval":
+      return `Every ${c.intervalMonths} month${c.intervalMonths === 1 ? "" : "s"} from last completion${c.start ? ` (not before ${c.start})` : ""}`;
+    case "weekly": return `Weekly on ${days || "—"}${beat}`;
+    case "biweekly": return `Every other week on ${days || "—"}${beat}`;
+    case "triweekly": return `Every 3 weeks on ${days || "—"}${beat}`;
     case "semi-monthly": return "Twice a month — the 1st & 15th";
     case "monthly": return `Monthly on ${dom}${wdOnly}`;
     case "bimonthly": return `Every other month on ${dom}${inMonths}${wdOnly}`;
@@ -1693,7 +1792,7 @@ export async function describeAllTemplates(env) {
 function summarizeTemplate(t) {
   const { config } = parseLabelConfig(t.labels?.nodes || []);
   const descCfg = parseDescriptionConfig(t.description);
-  if ((descCfg.intervalDays || descCfg.intervalMonths) && !config.cadence && descCfg.start)
+  if ((descCfg.intervalDays || descCfg.intervalMonths) && !config.cadence)
     config.cadence = descCfg.intervalMonths ? "month-interval" : "interval";
   const chore = scheduleFromConfig(config, descCfg);
   return {
@@ -1786,7 +1885,7 @@ export async function annotateTemplates(env) {
    try {
     const { config } = parseLabelConfig(t.labels?.nodes || []);
     const descCfg = parseDescriptionConfig(t.description);
-    if ((descCfg.intervalDays || descCfg.intervalMonths) && !config.cadence && descCfg.start)
+    if ((descCfg.intervalDays || descCfg.intervalMonths) && !config.cadence)
       config.cadence = descCfg.intervalMonths ? "month-interval" : "interval";
     if (!config.cadence) { report.push({ title: t.title, action: "no-cadence", labels: (t.labels?.nodes || []).map((l) => l.name) }); continue; }
 
@@ -1816,4 +1915,137 @@ export async function annotateTemplates(env) {
    }
   }
   return report;
+}
+
+// ---------------------------------------------------------------------------
+// ROLLING CHORES
+//
+// A rolling chore is not on the calendar. There is exactly ONE live instance of
+// it at a time, and the next one is scheduled from when the last was COMPLETED,
+// not from a weekday or a day of the month. "Clean bathrooms, every 7 days from
+// the last time it was actually cleaned" rather than "every Wednesday whether or
+// not last Wednesday happened".
+//
+// This function is the single place that invariant is enforced, and it is
+// deliberately idempotent and self-correcting, because it is reached two ways:
+//
+//   1. the completion webhook (`handleEvent`), so the next instance appears
+//      within seconds of someone checking the last one off; and
+//   2. the daily cron, as a BACKSTOP over every rolling template.
+//
+// The backstop is the reason a dropped webhook costs a day rather than a cycle.
+// A throw inside `ctx.waitUntil` surfaces nowhere, so the webhook path cannot be
+// trusted on its own — it has silently eaten work in this Worker before.
+export async function runRolling(env, opts = {}) {
+  const out = { created: 0, live: 0, raced: 0, waiting: 0, failed: 0 };
+
+  const defs = (await buildDefs(env)).filter((c) => c.rolling && c.teamId);
+  const only = (opts.title || "").trim().toLowerCase();
+  const wanted = only ? defs.filter((c) => c.title.trim().toLowerCase() === only) : defs;
+  if (!wanted.length) return out;
+
+  const projectName = choresProject(env);
+  const todayYmd = localDate(new Date()).ymd;
+  // How far ahead a rolling instance is allowed to exist. Without a lead the
+  // HVAC filter's next instance would be created the moment the last one was
+  // done and then sit on the board for six months — against Linear's free-tier
+  // cap of 250 active issues, and in a digest bucket nobody needs it in. Past
+  // the lead the daily backstop creates it when it comes into range.
+  const leadDays = Math.max(0, parseInt(env.ROLLING_LEAD_DAYS || "7", 10) || 0);
+  const leadEnd = addDays(todayYmd, leadDays);
+
+  const pauses = await getActivePauses(env).catch(() => []);
+
+  const byTeam = new Map();
+  for (const c of wanted) {
+    if (!byTeam.has(c.teamId)) {
+      byTeam.set(c.teamId, await fetchRollingContext(env, c.teamId, projectName));
+    }
+  }
+
+  for (const c of wanted) {
+    const ctxT = byTeam.get(c.teamId);
+    const mine = ctxT.issues.filter((n) => n.title === c.title);
+
+    // One live instance at a time. Overdue counts as live: a rolling chore that
+    // is late is still the thing to do, and creating a second copy is exactly
+    // the stacking the model exists to prevent.
+    if (mine.some((n) => !["completed", "canceled"].includes(n.state?.type))) {
+      out.live++;
+      continue;
+    }
+
+    // The clock starts at the last COMPLETION. Canceled instances are not
+    // completions and must not move the clock — otherwise cancelling a chore
+    // would buy a full fresh interval, which is a way to never do it.
+    const done = mine
+      .filter((n) => n.completedAt)
+      .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+    const last = done[0];
+    const lastYmd = last ? localDate(new Date(last.completedAt)).ymd : null;
+
+    // Never completed: it is due now, unless `start:` holds it back. `start:`
+    // is a floor on the first instance, not the anchor the interval counts from.
+    const due = lastYmd
+      ? nextRollingDue(lastYmd, c)
+      : c.start && c.start > todayYmd
+        ? c.start
+        : todayYmd;
+    if (!due) continue;
+    if (due > leadEnd) {
+      out.waiting++;
+      continue;
+    }
+    if (pausesOn(pauses, due).some((p) => p.scope === "global")) continue;
+
+    // Rotation follows the completer: the next one goes to the person who did
+    // NOT just do it. A pinned assignee on the template overrides that.
+    let members = [];
+    if (env.ROTATION_MEMBERS) {
+      members = matchMembers(env.ROTATION_MEMBERS, ctxT.users);
+    }
+    let assignee = nextRollingAssignee({
+      completedBy: last?.assignee?.id || null,
+      members,
+      pin: c.assigneeId,
+    });
+    // Don't hand it to someone who is away on the day it lands.
+    if (assignee && !c.assigneeId) {
+      const away = pausesOn(pauses, due)
+        .filter((p) => p.scope !== "global")
+        .map((p) => matchMembers(p.target, ctxT.users)[0])
+        .filter(Boolean);
+      if (away.includes(assignee)) {
+        assignee = members.find((m) => m !== assignee && !away.includes(m)) || null;
+      }
+    }
+
+    const claimKey = `${c.teamId}::${c.title}@${due}`;
+    if (!(await claimCreate(env, claimKey))) {
+      out.raced++;
+      continue;
+    }
+    const result = await createIssue(env, {
+      teamId: c.teamId,
+      title: c.title,
+      description: withTemplateLink(c.description, c.templateUrl),
+      dueDate: due,
+      labelIds: c.labelIds,
+      assigneeId: assignee,
+      stateId: await getTodoStateId(env, c.teamId),
+      projectId: ctxT.projectId,
+    });
+    if (result?.success) {
+      out.created++;
+      console.log(
+        `Rolling: created ${c.title} (${result.issue?.identifier}) due ${due}` +
+          (lastYmd ? ` — ${lastYmd} + ${c.intervalMonths ? `${c.intervalMonths}m` : `${c.intervalDays}d`}` : " — first instance"),
+      );
+    } else {
+      out.failed++;
+      await releaseCreateClaim(env, claimKey);
+    }
+  }
+
+  return out;
 }

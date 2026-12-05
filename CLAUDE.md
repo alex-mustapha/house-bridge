@@ -216,7 +216,7 @@ Markers that protect manual intent (labels on the generated chore, not the templ
   three dinners. **A week that ends short still records a miss.**
 - `toPeriodEnd` only ever EXTENDS: a Sunday occurrence has 0 days left in its week, so an explicit
   `window: 5` is kept. Adding weekdays to a chore must not silently revoke its window.
-- `runsMultiplePerWeek` is shared by `windowByTitle` and the sweep deliberately. They must agree:
+- `judgedAtPeriodEnd` is shared by `windowByTitle` and the sweep deliberately. They must agree:
   if the digest keeps a chore visible until Sunday and the sweep archives it on day 2, the two
   surfaces contradict each other on screen.
 

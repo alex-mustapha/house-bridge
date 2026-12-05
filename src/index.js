@@ -28,6 +28,7 @@ import {
 import { logChores, queryStats, queryDashboard, queryLeisure } from "./db.js";
 import { saveDigestMessage, getDigestMessage, clearDigestMessage } from "./db.js";
 import { logWebhook, recentWebhooks } from "./db.js";
+import { pruneCreateClaims } from "./db.js";
 import { gatherInsights, parseTargetSplit } from "./insights.js";
 import { buildInsightsPost } from "./insightspost.js";
 import {
@@ -61,7 +62,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -953,6 +954,24 @@ export async function handleEvent(payload, env) {
     }
   }
 
+  // A rolling chore's next instance is scheduled from THIS completion, so the
+  // board is correct within seconds of someone checking the last one off rather
+  // than at the next cron. `runRolling` is idempotent and decides for itself
+  // whether anything is owed, so a state change that isn't a completion costs
+  // one cheap no-op; and the daily backstop covers whatever this path drops,
+  // because a throw inside `ctx.waitUntil` surfaces nowhere.
+  //
+  // Gated on the transition INTO a completed state: without checking
+  // `updatedFrom` every later edit of a done chore would re-run this.
+  if (action === "update" && data?.state?.type === "completed" && "stateId" in (payload.updatedFrom || {})) {
+    const proj = data?.project?.name;
+    if (proj && choreProjects(env).includes(proj) && data?.title) {
+      await runRolling(env, { title: data.title }).catch((e) =>
+        console.error("rolling follow-on failed:", e),
+      );
+    }
+  }
+
   // Archiving a chore fires one `remove` webhook PER ISSUE, so the auto-archive
   // sweep (up to ARCHIVE_MAX a run) would carpet the activity channel with
   // tombstones for work that was already finished days ago. A webhook can't be
@@ -1035,6 +1054,22 @@ async function handleCron(env) {
   } catch (err) {
     console.error("Daily generation failed:", err);
   }
+
+  // 1b. Rolling chores, which `runWeek` deliberately does not materialize. This
+  //     is the BACKSTOP for the completion webhook: it also creates the first
+  //     instance of a newly-converted template, and picks up anything whose due
+  //     date has come inside ROLLING_LEAD_DAYS. Idempotent, so a webhook that
+  //     already did the work makes this a no-op.
+  try {
+    const r = await runRolling(env);
+    if (r.created || r.failed) {
+      console.log(`Rolling backstop: created ${r.created}, live ${r.live}, waiting ${r.waiting}, failed ${r.failed}`);
+    }
+  } catch (err) {
+    console.error("Rolling backstop failed:", err);
+  }
+  // Claims only guard the generation horizon; old rows are dead weight.
+  await pruneCreateClaims(env).catch(() => {});
 
   // 2. Due-date digest, split by owner with @-mentions.
   try {

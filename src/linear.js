@@ -1010,3 +1010,36 @@ export async function getLabelIds(env, names) {
   );
   return names.map((n) => map.get(n.toLowerCase())).filter(Boolean);
 }
+
+// Everything the rolling pass needs about one team, in ONE request.
+//
+// Rolling chores are created from a completion WEBHOOK, which already spends
+// ~15-18 subrequests rebuilding the digest, against a 50-subrequest cap. Asked
+// separately, the project id, the user list and the chore history are three
+// more round trips; GraphQL takes several root fields in one query, so they
+// cost one. The Todo state is deliberately NOT folded in here — `getTodoStateId`
+// owns which state counts as Todo, and a second copy of that choice is exactly
+// the divergence this file has been bitten by before.
+//
+// `includeArchived` matters: a rolling chore's clock starts at the last
+// COMPLETION, and completions get archived by the nightly sweep.
+export async function fetchRollingContext(env, teamId, projectName) {
+  const query = `
+    query RollingContext($teamId: ID!, $project: String!) {
+      projects(first: 1, filter: { name: { eq: $project } }) { nodes { id } }
+      users(first: 250) { nodes { id name displayName email } }
+      issues(
+        first: 250
+        includeArchived: true
+        filter: { team: { id: { eq: $teamId } }, project: { name: { eq: $project } } }
+      ) {
+        nodes { id title dueDate completedAt assignee { id } state { type } }
+      }
+    }`;
+  const data = await linearQuery(env, query, { teamId, project: projectName });
+  return {
+    projectId: data.projects?.nodes?.[0]?.id || null,
+    users: data.users?.nodes || [],
+    issues: data.issues?.nodes || [],
+  };
+}

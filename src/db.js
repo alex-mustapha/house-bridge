@@ -704,3 +704,69 @@ export async function detailFlagStats(env, sinceYmd) {
   const total = byTitle.reduce((t, r) => t + r.n, 0);
   return { total, byTitle, byPerson };
 }
+
+// ---------------------------------------------------------------------------
+// Create claims.
+//
+// Generation dedups by READING the existing occurrences into a Set and then
+// creating what's missing. Two concurrent runs both pass that check and both
+// create: that is where CHO-584/585, CHO-586/588 and CHO-587/589 came from,
+// three duplicate pairs inside 1.5 seconds, because a template edit fires
+// `runWeek` from the webhook while the cron is already running one.
+//
+// D1 is the only atomic primitive this Worker has, and D1 calls are BINDINGS,
+// not subrequests — they are free against the 50-subrequest limit. So the claim
+// is an INSERT OR IGNORE on a primary key: the run that changes a row owns the
+// create, the one that doesn't skips it. Without D1 bound this degrades to
+// today's read-then-create behaviour rather than blocking generation.
+const ROLLING_CLAIM_SCHEMA = `CREATE TABLE IF NOT EXISTS create_claim (
+  key TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
+)`;
+
+// Claim `teamId::title@dueDate`. True = you own the create.
+export async function claimCreate(env, key) {
+  if (!env.DB || !key) return true;
+  try {
+    await env.DB.prepare(ROLLING_CLAIM_SCHEMA).run();
+    const r = await env.DB.prepare(
+      "INSERT OR IGNORE INTO create_claim (key, created_at) VALUES (?, ?)",
+    )
+      .bind(key, new Date().toISOString())
+      .run();
+    return (r?.meta?.changes ?? 0) > 0;
+  } catch (e) {
+    // A claim failure must never stop generation — fall back to read-then-create.
+    console.error("claimCreate failed, falling back to dedup-by-read:", e.message);
+    return true;
+  }
+}
+
+// Give a claim back: the create failed, or the occurrence was archived by
+// reconcile/sweep and the schedule may legitimately produce that day again.
+// Without this a claim would outlive the thing it was standing in for and the
+// gap would never refill.
+export async function releaseCreateClaim(env, key) {
+  if (!env.DB || !key) return;
+  try {
+    await env.DB.prepare("DELETE FROM create_claim WHERE key = ?").bind(key).run();
+  } catch (e) {
+    console.error("releaseCreateClaim failed:", e.message);
+  }
+}
+
+// Claims only guard the generation horizon (today..+7). Anything older is dead
+// weight, and keeping it would also pin dates the generator will never revisit.
+export async function pruneCreateClaims(env, days = 60) {
+  if (!env.DB) return 0;
+  try {
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const r = await env.DB.prepare("DELETE FROM create_claim WHERE created_at < ?")
+      .bind(cutoff)
+      .run();
+    return r?.meta?.changes ?? 0;
+  } catch (e) {
+    console.error("pruneCreateClaims failed:", e.message);
+    return 0;
+  }
+}
