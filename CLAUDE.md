@@ -55,7 +55,7 @@ Assignment (rotation-first — changed Aug 2026):
   (falling back to creation-order history) and **updated as the plan is assigned**. That last part
   matters: reading a pre-run snapshot for every day of a bulk fill was the original bug — the same
   person got a chore for weeks straight.
-- **Sweep debt:** when the Monday sweep archives a past-due `replace` chore, the next instance is
+- **Sweep debt:** when the (daily) sweep archives a past-due `replace` chore, the next instance is
   forced back to whoever let it slip (`sweptOwner` → `debtTarget` in `runWeek`), overriding the
   rotation turn for that one occurrence. Without it, missing a chore rotated it away from you and
   onto the other person. Two paths matter — the next instance may be created by that same run
@@ -85,9 +85,15 @@ Leisure log (private to one person):
 Done vs cancelled:
 - A chore can be resolved two ways: **done** (work happened) or **canceled** (decided not to).
   Surfaces: the digest's second "Not doing it…" dropdown, the widget's ✖, and `/chores cancel`.
-- `statusOf` returns `canceled` as its own outcome. It is **excluded from the completion ratio**
-  (neither credit nor failure) but counted and displayed, so a rising cancel count can't pass for
-  a rising completion rate. Don't fold it into done or missed.
+- `statusOf` (now a thin wrapper over `choreOutcome` in `src/window.js`) returns `canceled` as
+  its own outcome. It is **excluded from the completion ratio** (neither credit nor failure) but
+  counted and displayed, so a rising cancel count can't pass for a rising completion rate. Don't
+  fold it into done or missed.
+- **`missed` has no Linear state behind it.** The Chores team offers
+  `Backlog · Todo · In Progress · Done · Canceled · Duplicate` and nothing else, so `missed` is
+  inferred from absence: no completion, not cancelled, window closed. A swept chore is archived
+  with its state left alone (`issueArchive` only — `src/linear.js:967`), so it reads as missed by
+  the same inference. Worth knowing before you trust "missed" to mean anyone decided anything.
 - `fetchChoreHistory` must keep selecting `state { type }` and must NOT filter out canceled —
   it used to, which would have made cancelled work vanish from stats entirely.
 - The digest has TWO select rows now (`actions-menu`, `cancel-menu`). Resolving a chore prunes it
@@ -389,8 +395,8 @@ Title lookups: exact beats substring (`pickBestMatch`)
 - **`node --test test/` silently finds nothing** and reports a phantom failure. The script uses the
   quoted glob `"test/**/*.test.mjs"`, which Node expands itself. Don't "simplify" it to a directory.
 - Everything tested is **pure**: no network, no D1, no Discord. The seams that make that possible
-  are `scheduleFromConfig`, `choreStreak`, `computeStats`, `targetDayOfMonth`, `isDueToday` and the
-  message builders. Keep new logic separable the same way — if a behaviour can only be checked by
+  are `scheduleFromConfig`, `choreStreak`, `choreOutcome`, `computeStats`, `targetDayOfMonth`,
+  `isDueToday` and the message builders. Keep new logic separable the same way — if a behaviour can only be checked by
   hitting Linear, it's in the wrong place.
 - `test/parity.test.mjs` is a **structural guard**, not an example-based test: it walks what
   `parseLabelConfig` can set and fails if any schedule-relevant key doesn't reach
@@ -398,12 +404,20 @@ Title lookups: exact beats substring (`pickBestMatch`)
   new config key genuinely isn't schedule-related, add it to `NOT_SCHEDULE` with a reason.
 - `test/widget.test.mjs` **renders the page and compiles the emitted script** with `node:vm`. A
   syntax check of `widgetpage.js` always passes, because the broken code lives inside a string.
-- `test/modules.test.mjs` imports every module. `node --check` cannot catch a function that is
-  called but never imported — that shipped once and this is what catches it.
+- `test/modules.test.mjs` imports every module (auto-discovered from `src/*.js`, so a new module
+  is covered without editing the test). `node --check` cannot catch a function that is called but
+  never imported — that shipped once and this is what catches it.
+- `test/window.test.mjs` opens with a test that simply **calls every export**. `node --check`
+  accepts a cross-scope ReferenceError — a helper defined in one function and used in another —
+  and that exact bug has shipped green here. Calling a function is the only check that finds it.
 - One test is **skipped on purpose**, with its reason in the skip message: the shared widget page
   still contains the leisure tracker's markup and script. It flips to a pass when that's fixed.
 - When adding a guard, **mutation-test it**: break the thing deliberately, confirm the suite fails
   with a useful message, then restore. A guard that can't fail is decoration.
+- **Restore a mutation from a copy, never with `git checkout <file>`.** Mid-task the file also
+  holds unstaged work, and `git checkout` reverts it to HEAD — the whole file, not just the
+  mutation. That wiped a finished `src/stats.js` on 2026-12-05 and it had to be rewritten. Copy
+  the file aside first and copy it back.
 
 ## Gotchas
 - **Deploy → commit → push, same turn.** After every `npm run deploy`, immediately
@@ -429,3 +443,36 @@ Title lookups: exact beats substring (`pickBestMatch`)
   - muffin (bot): id `34acd77e-416d-4e50-97c7-4cb3c96f040c`
   Ownership checks compare ids (`resolveCaller id === issue.assignee.id`). For friendly Discord
   display, prefer `name` over `displayName`.
+
+---
+
+## Discussed and deliberately NOT built (2026-12-05)
+
+Recorded so the reasoning isn't re-derived from scratch, and so these aren't mistaken for bugs.
+
+- **A real `Missed` workflow state.** Linear type `canceled`, told apart from a true cancellation
+  by **name** rather than type, set by the sweep before archiving. It would replace the current
+  inference-from-absence and make a dead instance visibly dead in Linear instead of looking
+  pending. Blocked on a manual step: workflow states cannot be created through the Linear API, so
+  the state has to be added in team settings first. **Left here on purpose, not forgotten.**
+- **Collision-based sweeping.** The sweep's threshold is absolute
+  (`max(SWEEP_GRACE_DAYS, ownWindow + 1)`), which for a 3×/week chore is roughly three
+  occurrences — so `Brush Nero` carries ~3 live instances at a time. The alternative discussed was
+  "archive an instance once a later one of the same chore exists and this one never got done",
+  which scales with cadence instead of needing a tuned number, and can never archive the only
+  instance. Not built.
+- **Rolling intervals from last completion** (`every: Nd` anchored on completion rather than on
+  the calendar). Rejected after checking the data: it breaks externally-fixed days (Trash is
+  Monday because the truck comes Tuesday; Prep for Cooper follows the robot's run days) and is
+  incoherent for chores that run three times a week. The completion-window work above addressed
+  the actual complaint instead.
+- **A quota model for multiple-times-a-week chores** ("3× this week, any days"). Rejected
+  explicitly: the weekdays are wanted as a *rhythm*. `toPeriodEnd` gives the same forgiveness
+  without discarding the days.
+- **Chore interval right-sizing.** Several chores complete much slower than their label claims.
+  Reviewed one at a time rather than in bulk, because the raw averages are contaminated by cadence
+  changes and pauses — `Sweep/vacuum upstairs` looked 3× over-scheduled only because it *was*
+  weekly until early November, and `Grocery shop` looked twice as slow as it is because of one
+  dead July–September stretch. **Always check a chore's due-date spacing for a cadence change
+  before recommending a new interval.** Still open: `Mow lawn` generates out of season (its
+  recent record is cancel, cancel, miss) and wants a seasonal answer, not a longer interval.

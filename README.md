@@ -174,10 +174,12 @@ so only one can be picked at a time.
   cadence** — chores recurring **weekly or more often** (`daily`, `weekly`,
   `every: N` ≤ 7 days) default to `replace`; **everything rarer defaults to
   `skip`**.
-  `replace` supersedes the previous copy once it's **overdue** (so you get the
-  full window to finish on time): the Monday sweep **archives** the unfinished
-  copy and the next cycle spawns a fresh one. That's fine when the chore comes
-  back in a few days.
+  `replace` supersedes the previous copy once it's **past its completion
+  window** (so you get the full window to finish on time): the sweep — which
+  runs **daily**, not Mondays — **archives** the unfinished copy and the next
+  cycle spawns a fresh one. That's fine when the chore comes back in a few days.
+  The threshold is `max(SWEEP_GRACE_DAYS, the chore's own window + 1)`, so a
+  `window:` can only extend it, never shorten it.
   `skip` is **never swept** — the overdue copy survives until it's actually
   completed, and each new occurrence still generates on schedule, so genuinely
   owed work stays visible instead of disappearing.
@@ -209,6 +211,10 @@ Optional description directives (parsed, then stripped from the copied body):
 - `month: june` or `month: jan, jul` — which month(s) for annual/semi-annual/bimonthly
 - `week: even` / `week: odd` — biweekly phase; `week: 0`/`1`/`2` — triweekly phase
 - `dueafter: 2` — due date N days out (default today)
+- `window: 2` — **completion window**: the chore may be done from its due date
+  through N days after it, and the end of that span is the deadline everywhere
+  (digest, weekly recap, `chore_log` status, monthly review). `grace: 2` is the
+  older spelling of the same directive
 - `opposite: Change sheets` — assign the *other* person from that chore's owner
   this run (both chores must be due the same day for it to apply)
 - `assign: monday=Kristal, wednesday=Kristal, friday=Alex` — a **per-weekday
@@ -472,6 +478,7 @@ most-missed chores). It's well within D1's free tier (5 GB, 100k writes/day).
 | `src/commands.js` | Slash-command definitions registered with Discord. |
 | `src/recurring.js` | Recurring-chore engine: label parsing, cadence, rotation, sweep. |
 | `src/streak.js` | The one streak definition, shared by widget, recap and dashboard. |
+| `src/window.js` | The one definition of a completion window and of "late", shared by the digest, recap, `chore_log` status and monthly review. |
 | `src/stats.js` | Weekly recap computation. |
 | `src/marks.js` | Derived warning marks (slipped repeatedly / detail missed). |
 | `src/weights.js` | Effort weighting used as the rotation tiebreak. |

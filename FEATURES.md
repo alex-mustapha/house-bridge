@@ -85,7 +85,7 @@ active window, effort, and next dates.
 | **weekday** (any) | `monday`…`sunday` for weekly-family cadences. **Omit** to make it an "any day" chore (due Sunday, or N/week via `count:`). |
 | **month** (any) | `january`…`december`. Limits a chore to those months **every year** (all cadences — e.g. a weekly mow chore only May–Sep). For monthly-family cadences it also picks which month(s) the cycle lands on. |
 | **day-of-month** | `first` / `middle` / `last` → 1st / 15th / last day (monthly-family). |
-| **on-miss** | Overrides the cadence-derived default (below). `replace` — the overdue copy is **archived** by the Monday sweep and superseded next cycle. `skip` — never swept: it **survives until completed**, and each recurrence still generates. |
+| **on-miss** | Overrides the cadence-derived default (below). `replace` — the overdue copy is **archived** by the sweep (which runs **daily**, not Mondays) once it is past its window, and superseded next cycle. `skip` — never swept: it **survives until completed**, and each recurrence still generates. |
 | **paused** | Takes this one chore off-radar until removed (source of truth for seasonal pausing). Toggle from Discord with `/chores pause chore:` / `resume chore:`. Adding it also **retracts** already-generated future copies. |
 | **silent** | Generate the chore without posting it to Discord. |
 | any **room** label | Copied onto the spawned chore (e.g. `kitchen`). |
@@ -104,6 +104,7 @@ Parsed from the template description, then stripped from the spawned copy.
 | `effort: 1..5` | **Difficulty** (1 easiest, 5 hardest, default 3 = neutral). Multiplies the time-based balance cost (`0.5×`…`2×`), so a long-but-easy chore counts less and a short-but-hard one more. |
 | `week: even`/`odd` (biweekly) or `0`/`1`/`2` (triweekly) | Which cycle. |
 | `dueafter: 2` | Due N days out instead of today. |
+| `window: 2` | **Completion window.** The chore may be done any time from its due date through N days after it, so `window: 2` gives three usable days. The **end of that span is the deadline everywhere** — digest, weekly recap, stored `chore_log` status and the monthly review. `grace: 2` is the older spelling and still parses. |
 | `opposite: Cook Dinner` | Assign the *other* person from that chore's owner on the same day. **Re-checked every run**, not just at generation: a claim, pause cover or debt reassignment on either side used to leave both halves on one person with nothing to notice. A chore someone deliberately claimed (`claimed` label) is never re-split. |
 | `assign: monday=Kristal, friday=Alex` | **Per-weekday fixed owner.** Splits one chore across people by day, so a single template can cover "Kristal cooks Mon/Wed, Alex cooks Fri" without duplicating it. Weekdays you don't list fall through to normal rotation, so `assign: friday=Alex` pins only Fridays. A template-level **assignee** pins *every* occurrence and wins outright. Names match loosely, same as elsewhere. |
 
@@ -158,11 +159,15 @@ spawned chore.
   loses nothing. **Everything rarer defaults to `skip`** — biweekly, monthly,
   annual and the rest are **left standing as overdue until actually completed**,
   because forgiving them means skipping a whole cycle.
-- **Grace window:** a `replace` chore is only swept once it's **`SWEEP_GRACE_DAYS`
-  (default 7) days past due**, so everything gets the same week to slip
-  regardless of which weekday it falls on. (Before, the sweep ran Mondays only
-  and tested "past due at all", so a Sunday chore got ~1 day and a Monday chore
-  got 7.) Set `"0"` to sweep as soon as something is overdue.
+- **Sweep threshold:** a `replace` chore is only swept once it's
+  **`max(SWEEP_GRACE_DAYS, its own window + 1)`** days past due — default 7 — so
+  everything gets the same week to slip regardless of which weekday it falls on.
+  (Before, the sweep ran Mondays only and tested "past due at all", so a Sunday
+  chore got ~1 day and a Monday chore got 7.) Set `"0"` to fall back to each
+  chore's own window alone.
+  A template's `window:` can only **extend** the sweep threshold, never shorten
+  it: archiving a chore the digest is still showing as "not yet late" would put
+  two surfaces in contradiction on screen.
 - `/chores sync` skips the sweep entirely, so a manual run never archives a
   not-yet-done chore.
 - An explicit **`skip`** / **`replace`** label on a template always wins, so any
@@ -287,8 +292,10 @@ only your own. Ownership is matched by Linear **user id**, not name.
 
 - The daily cron posts the chore digest to the due channel as **one block per
   person**, each with up to three parts:
-  - **⏰ Past due** — oldest first, with days late.
-  - **📅 Today** — what's due now.
+  - **⏰ Past due** — oldest first, with days late, counted from the **end of
+    the chore's window**, not from its due date.
+  - **📅 Today** — what's due now, plus anything inside its completion window,
+    marked `⏳` with the days remaining.
   - **🔜 Upcoming** — what's coming for them, dated, to the **end of the
     current calendar week** (Mon–Sun). Monday shows Mon–Sun, Friday shows
     Fri–Sun, Sunday shows only Sunday. A rolling 7-day window put next
@@ -329,7 +336,7 @@ only your own. Ownership is matched by Linear **user id**, not name.
 - **⏰ Past due** is its own section at the top, oldest first, showing how many
   days late each chore is and who owns it. Chores are allowed to slip — the
   point is that slipping stays *visible daily*, instead of being noticed only
-  when the Monday sweep makes it vanish. @-mention counts include past-due work,
+  when the sweep makes it vanish. @-mention counts include past-due work,
   so a day with nothing new still pings whoever's carrying something.
 - When `DISCORD_BOT_TOKEN` + `DISCORD_DUE_CHANNEL_ID` are set, the digest is posted
   **by the bot** with a single **actions dropdown** (multi-select, up to 25): pick
@@ -412,6 +419,8 @@ app polls them and stays in sync. `/chores calendar` prints the URLs.
   One day late and two weeks late are very different, and the old binary
   late/on-time split treated them identically. Computed from the `due_date` and
   `completed_date` already in D1, so existing history populates it immediately.
+  Lateness is measured from the **end of the chore's window** (see
+  `window:` above), so slack is never restated as failure.
 
 ### 🎮 Chores before leisure (private)
 
@@ -509,9 +518,25 @@ out of the shared surfaces.
     The old label implied consecutive calendar days and could span a month.
   - Bar colour tracks household completion (green ≥80%, amber ≥50%, red below).
   - Completion is compared in Eastern. **Archived issues are included** — the
-    Monday sweep runs *before* the recap, so excluding them hid the very misses
-    that had just been swept. Canceled issues are still excluded.
+    sweep runs daily, and always *before* the recap, so excluding them hid the
+    very misses that had just been swept. Canceled issues are still excluded.
+  - A chore whose **window is still open is excluded entirely**, rather than
+    scored as a miss. The recap covers the week ending yesterday, so without
+    this a long window that straddled the week boundary manufactured a false
+    miss every cycle. A chore with no window is unaffected: its window closed
+    on its due date.
 - **Stats (D1):** Monday snapshot of outcomes; query via `/stats?key=…&days=N`.
+  The stored `status` is rewritten for the **last 30 days on every run**, so
+  changing a chore's `window:` reclassifies the history it applies to instead
+  of leaving old rows judged by the old rule.
+- **`missed` is derived, not a Linear state.** The Chores team has
+  `Backlog · Todo · In Progress · Done · Canceled · Duplicate` — there is no
+  *Missed*. A missed chore is inferred in `src/window.js` from absence: no
+  completion, not cancelled, window closed. A swept chore is archived with its
+  state untouched, so it reads as missed for the same reason. Adding a real
+  `Missed` state (Linear type `canceled`, told apart from a true cancellation by
+  **name**) was discussed on 2026-12-05 and deliberately **not built** — see
+  the note at the end of CLAUDE.md.
 
 ---
 
