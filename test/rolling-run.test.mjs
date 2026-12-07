@@ -495,3 +495,60 @@ test("collapsing releases the claim on the date it freed", async () => {
     "a claim outliving the copy it stood for would block that date forever",
   );
 });
+
+// --- archived copies are not live -------------------------------------------
+//
+// This is a real bug that reached production and archived CHO-513, a live
+// overdue Clean bathrooms, on 2026-12-07.
+//
+// The context query uses includeArchived because a rolling chore's clock starts
+// at its last COMPLETION and completions get archived by the nightly sweep. But
+// `archiveIssue` only calls issueArchive — it deliberately does NOT change
+// state — so an archived chore keeps statusType "unstarted" forever. Filtering
+// on state alone therefore counted months of archived history as open.
+test("an archived copy is not treated as live, even though its state says unstarted", async () => {
+  const calls = stubLinear({
+    templates: [TPL("Clean bathrooms", "every: 7d")],
+    issues: [
+      // Archived last month by the sweep. Never completed, so still "unstarted".
+      { id: "old", title: "Clean bathrooms", dueDate: "2026-11-04", completedAt: null, archivedAt: "2026-11-12T00:00:00.000Z", assignee: { id: "u1" }, state: { type: "unstarted" } },
+    ],
+  });
+  const r = await runRolling(ENV());
+  assert.equal(r.live, 0, "nothing is actually on the board");
+  assert.equal(r.created, 1, "so the chore must be scheduled, not skipped");
+  assert.equal(calls.archived.length, 0);
+});
+
+test("the collapse keeps the live copy, not an archived one that sorts earlier", async () => {
+  // The exact shape that lost CHO-513: an archived copy with an EARLIER due
+  // date sorted to the front, was "kept" as the survivor, and the genuinely
+  // live chore fell into the archive list.
+  const calls = stubLinear({
+    templates: [TPL("Clean bathrooms", "every: 7d")],
+    issues: [
+      { id: "archived-earlier", title: "Clean bathrooms", dueDate: "2026-11-25", completedAt: null, archivedAt: "2026-12-01T00:00:00.000Z", assignee: { id: "u1" }, state: { type: "unstarted" } },
+      openInst("Clean bathrooms", "live", "2026-12-02"),
+      openInst("Clean bathrooms", "later", "2026-12-09"),
+    ],
+  });
+  const r = await runRolling(ENV());
+  assert.equal(r.collapsed, 1, "only the genuine extra is collapsed");
+  const ids = calls.archived.map((a) => a.id ?? a.issueId ?? Object.values(a)[0]);
+  assert.deepEqual(ids, ["later"]);
+  assert.ok(!ids.includes("live"), "the live overdue chore must survive — this is what broke");
+});
+
+test("an archived completion still moves the clock", async () => {
+  // The flip side: archived history must keep counting for COMPLETIONS, which
+  // is why includeArchived is there in the first place.
+  const calls = stubLinear({
+    templates: [TPL("Mop", "every: 14d")],
+    issues: [
+      { id: "done-archived", title: "Mop", dueDate: ymd(-30), completedAt: `${ymd(-3)}T15:00:00.000Z`, archivedAt: `${ymd(-1)}T00:00:00.000Z`, assignee: { id: "u1" }, state: { type: "completed" } },
+    ],
+  });
+  const r = await runRolling({ ...ENV(), ROLLING_LEAD_DAYS: "30" });
+  assert.equal(r.created, 1);
+  assert.equal(calls.created[0].input.dueDate, ymd(11), "completed 3 days ago + 14, archived or not");
+});

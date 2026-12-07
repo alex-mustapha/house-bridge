@@ -1975,8 +1975,16 @@ export async function runRolling(env, opts = {}) {
     // One live instance at a time. Overdue counts as live: a rolling chore that
     // is late is still the thing to do, and creating a second copy is exactly
     // the stacking the model exists to prevent.
+    // `archivedAt` is load-bearing, not belt-and-braces. This context is
+    // fetched with includeArchived (a rolling chore's clock starts at its last
+    // COMPLETION, and completions get archived), and `archiveIssue` deliberately
+    // does not change state — so an archived chore keeps statusType
+    // "unstarted" forever. Filtering on state alone counted months of archived
+    // history as live: it told this function to stand down when nothing was
+    // actually on the board, and it made the collapse below archive the real
+    // live copy while "keeping" one that was already archived.
     const open = mine
-      .filter((n) => !["completed", "canceled"].includes(n.state?.type))
+      .filter((n) => !n.archivedAt && !["completed", "canceled"].includes(n.state?.type))
       .sort((a, b) => {
         if (!a.dueDate) return b.dueDate ? 1 : 0;
         if (!b.dueDate) return -1;

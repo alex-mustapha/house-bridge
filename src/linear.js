@@ -1033,7 +1033,7 @@ export async function fetchRollingContext(env, teamId, projectName) {
         includeArchived: true
         filter: { team: { id: { eq: $teamId } }, project: { name: { eq: $project } } }
       ) {
-        nodes { id title dueDate completedAt assignee { id } state { type } }
+        nodes { id title dueDate completedAt archivedAt assignee { id } state { type } }
       }
     }`;
   const data = await linearQuery(env, query, { teamId, project: projectName });
