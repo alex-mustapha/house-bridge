@@ -3,7 +3,7 @@
 
 import { markPrefix } from "./marks.js";
 import { STREAK_FOOTNOTE } from "./streak.js";
-import { windowDaysFor, windowLeft, daysLate } from "./window.js";
+import { windowDaysFor, windowLeft } from "./window.js";
 
 const COLORS = {
   created: 0x2ecc71, // green
@@ -141,6 +141,15 @@ export function buildDigestMessage(
     members.length > 0 &&
     (i.labels?.nodes || []).some((l) => (l.name || "").toLowerCase() === "both");
 
+  // "Dec 7". Built from the ymd parts rather than through Date, because parsing
+  // a bare YYYY-MM-DD gives UTC midnight and formatting it back in Eastern
+  // lands on the previous day for most of the evening.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const fmtDate = (ymd) => {
+    const [, m, d] = (ymd || "").split("-").map(Number);
+    return m ? `${MONTHS[m - 1]} ${d}` : "";
+  };
+
   const graced = new Map(); // issue id -> days of window remaining, incl. today
   for (const i of issues) {
     // A shared chore goes into EVERY member's bucket, so it reads as "yours"
@@ -213,35 +222,34 @@ export function buildDigestMessage(
       );
       continue;
     }
-    const parts = [`**${name}**`];
-    if (overdue.length) {
-      const od = [...overdue]
-        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)) // oldest first
-        .map((i) => {
-          // Measured from the END of the window, not from the due date. The
-          // window IS the deadline, so counting from the due date restated the
-          // slack as lateness: one day past a 6-day window read as "7 days
-          // late".
-          const days = daysLate(today, i.dueDate, windowOf(i));
-          return `• [${i.title}](${i.url}) — ${days} day${days === 1 ? "" : "s"} late${mk(i)}`;
-        });
-      parts.push(`⏰ *Past due (${overdue.length})*`, ...od);
-    }
-    if (todayish.length) {
-      // Label "today" only when another group sits alongside it to separate from.
-      if (overdue.length || week.length) parts.push("📅 *Today*");
+    const outstanding = overdue.length + todayish.length;
+    const parts = [
+      outstanding ? `**${name}** — ${outstanding} chore${outstanding === 1 ? "" : "s"}` : `**${name}**`,
+    ];
+    // ONE list, oldest first, each line carrying the date the chore landed.
+    //
+    // This replaces a "Past due" / "Today" split that rendered lateness: "3
+    // days late", "2 days left". That framing asked a question the household
+    // cannot answer — almost nothing here has a real deadline, so precise
+    // lateness was both unquantifiable and beside the point. What actually
+    // decides what to do next is how long something has been sitting, and a
+    // date ordered oldest-first says that without claiming a judgement.
+    //
+    // The windows still exist and still govern sweeping; they just stopped
+    // being displayed. `overdue` and `todayish` are still bucketed separately
+    // because the embed colour reads them.
+    const now = [...overdue, ...todayish].sort((a, b) => {
+      // Undated chores have no age to rank by, so they sort last rather than
+      // sorting as "the beginning of time" and squatting at the top.
+      if (!a.dueDate) return b.dueDate ? 1 : 0;
+      if (!b.dueDate) return -1;
+      return a.dueDate.localeCompare(b.dueDate);
+    });
+    if (now.length) {
       parts.push(
-        ...todayish.map((i) => {
-          const left = graced.get(i.id);
-          if (!left) return `• [${i.title}](${i.url})${mk(i)}`;
-          // Inside its window: show only the time remaining. Without a
-          // countdown the last day of a window looks identical to the first
-          // and the chore snaps straight to "4 days late" the next morning.
-          // The due date and the word "grace" were both noise once the glyph
-          // says what this is.
-          return (
-            `• ⏳ [${i.title}](${i.url}) — ${left} day${left === 1 ? "" : "s"} left${mk(i)}`
-          );
+        ...now.map((i) => {
+          const when = i.dueDate ? ` — ${fmtDate(i.dueDate)}` : "";
+          return `• [${i.title}](${i.url})${when}${mk(i)}`;
         }),
       );
     }
@@ -300,7 +308,18 @@ export function buildDigestMessage(
 
   // Bar color carries meaning: red if anything's overdue, green if nothing's
   // due, otherwise a calm blue.
-  const hasOverdue = issues.some((i) => i.dueDate && i.dueDate < today);
+  //
+  // "Overdue" here means past the END of the completion window, the same
+  // definition src/window.js gives every other surface. It used to be a raw
+  // `dueDate < today`, which was a second, harsher definition hiding in the
+  // colour: a chore with six days of window turned the bar red the morning
+  // after its due date. That was invisible while the digest also said "past
+  // due" in text, and it is the only lateness signal left now that the list
+  // shows plain dates — so it has to agree with the window or it is just noise
+  // in a different channel.
+  const hasOverdue = issues.some(
+    (i) => i.dueDate && i.dueDate < today && windowLeft(i.dueDate, today, windowOf(i)) < 1,
+  );
   const color = !issues.length ? COLORS.done : hasOverdue ? COLORS.overdue : COLORS.dueSoon;
 
   // The date is stated outright. It used to be implied only by Discord's own

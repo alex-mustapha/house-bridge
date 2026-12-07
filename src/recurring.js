@@ -1937,7 +1937,7 @@ export async function annotateTemplates(env) {
 // A throw inside `ctx.waitUntil` surfaces nowhere, so the webhook path cannot be
 // trusted on its own — it has silently eaten work in this Worker before.
 export async function runRolling(env, opts = {}) {
-  const out = { created: 0, live: 0, raced: 0, waiting: 0, failed: 0 };
+  const out = { created: 0, live: 0, raced: 0, waiting: 0, failed: 0, collapsed: 0 };
 
   const defs = (await buildDefs(env)).filter((c) => c.rolling && c.teamId);
   const only = (opts.title || "").trim().toLowerCase();
@@ -1953,6 +1953,11 @@ export async function runRolling(env, opts = {}) {
   // the lead the daily backstop creates it when it comes into range.
   const leadDays = Math.max(0, parseInt(env.ROLLING_LEAD_DAYS || "7", 10) || 0);
   const leadEnd = addDays(todayYmd, leadDays);
+  // How many stale copies to collapse per run. Each archive is a subrequest and
+  // this runs after `runWeek` on the same cron, against the Worker's limit of
+  // 50 — so a one-time backlog is cleared over a few days rather than blowing
+  // the budget (and taking the digest down with it) in a single morning.
+  const collapseMax = Math.max(0, parseInt(env.ROLLING_COLLAPSE_MAX || "10", 10) || 0);
 
   const pauses = await getActivePauses(env).catch(() => []);
 
@@ -1970,8 +1975,41 @@ export async function runRolling(env, opts = {}) {
     // One live instance at a time. Overdue counts as live: a rolling chore that
     // is late is still the thing to do, and creating a second copy is exactly
     // the stacking the model exists to prevent.
-    if (mine.some((n) => !["completed", "canceled"].includes(n.state?.type))) {
+    const open = mine
+      .filter((n) => !["completed", "canceled"].includes(n.state?.type))
+      .sort((a, b) => {
+        if (!a.dueDate) return b.dueDate ? 1 : 0;
+        if (!b.dueDate) return -1;
+        return a.dueDate.localeCompare(b.dueDate);
+      });
+    if (open.length) {
       out.live++;
+      // COLLAPSE to one.
+      //
+      // Converting a template to rolling leaves behind every instance the
+      // CALENDAR already materialized across the horizon — Brush Nero had
+      // seven open at once the day after it was converted. The reconcile and
+      // sweep passes both skip rolling titles (they have to: nothing plans a
+      // rolling chore, so every one of them looks stale to reconcile and
+      // permanently overdue to the sweep), which means nothing else will ever
+      // clear them. Worse, they BLOCK the model: one live instance is the
+      // signal to stand down, so rolling never starts.
+      //
+      // The earliest is kept because that is the real outstanding work; the
+      // later ones are calendar artifacts for cycles that have not happened.
+      // Self-healing by design, so the next conversion needs no manual pass.
+      for (const extra of open.slice(1)) {
+        if (out.collapsed >= collapseMax) break;
+        const r = await archiveIssue(env, extra.id);
+        if (r?.success === false) continue;
+        out.collapsed++;
+        console.log(`Rolling: collapsed a stale copy of ${c.title} due ${extra.dueDate}`);
+        // Hand the claim back, so a future cycle legitimately landing on this
+        // date is not blocked by the copy we just removed.
+        if (extra.dueDate) {
+          await releaseCreateClaim(env, `${c.teamId}::${c.title}@${extra.dueDate}`);
+        }
+      }
       continue;
     }
 

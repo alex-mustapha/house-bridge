@@ -106,7 +106,7 @@ const TPL = (title, desc, labels = []) => ({
 // Routes by the operation name in the query text, so a renamed GraphQL field in
 // src/linear.js shows up here as an unrouted query rather than a silent pass.
 function stubLinear({ templates = [], issues = [], users = [], onCreate }) {
-  const calls = { created: [], queries: [] };
+  const calls = { created: [], archived: [], queries: [] };
   globalThis.fetch = async (_url, opt) => {
     const { query, variables } = JSON.parse(opt.body);
     const name = (query.match(/(?:query|mutation)\s+(\w+)/) || [])[1] || "?";
@@ -130,9 +130,11 @@ function stubLinear({ templates = [], issues = [], users = [], onCreate }) {
       calls.created.push(variables);
       const r = onCreate ? onCreate(variables) : { success: true, issue: { id: "new-1", identifier: "CHO-999" } };
       data.issueCreate = r;
-    } else if (/issueUpdate|issueArchive/.test(query)) {
-      data.issueUpdate = { success: true };
+    } else if (/issueArchive/.test(query)) {
+      calls.archived.push(variables);
       data.issueArchive = { success: true };
+    } else if (/issueUpdate/.test(query)) {
+      data.issueUpdate = { success: true };
     } else {
       data.issues = { nodes: [] };
     }
@@ -156,7 +158,7 @@ const ymd = (n) => {
 test("runRolling calls every path it needs — no cross-scope ReferenceError", async () => {
   stubLinear({ templates: [] });
   const r = await runRolling(ENV());
-  assert.deepEqual(r, { created: 0, live: 0, raced: 0, waiting: 0, failed: 0 });
+  assert.deepEqual(r, { created: 0, live: 0, raced: 0, waiting: 0, failed: 0, collapsed: 0 });
 });
 
 test("a rolling template with no history gets its first instance, due today", async () => {
@@ -404,4 +406,92 @@ test("runWeek does not RECONCILE a future rolling instance as stale", async () =
   const r = await runWeek(ENV());
   assert.equal(r.moved, 0, "a rolling instance is not a stale copy left by a schedule change");
   assert.ok(!calls.queries.some((q) => /Archive/i.test(q)), "no archive mutation should be sent");
+});
+
+// --- collapsing a converted template's calendar leftovers -------------------
+//
+// Converting a template to rolling leaves every instance the calendar already
+// materialized. Brush Nero had SEVEN open at once the morning after it was
+// converted, which is both the pile-up the model exists to prevent and a
+// deadlock: one live instance tells runRolling to stand down, so rolling never
+// starts. Nothing else clears them, because reconcile and sweep both skip
+// rolling titles by design.
+const openInst = (title, id, dueDate) => ({
+  id,
+  title,
+  dueDate,
+  completedAt: null,
+  assignee: { id: "u1" },
+  state: { type: "unstarted" },
+});
+
+test("collapse keeps the earliest and archives the rest", async () => {
+  const calls = stubLinear({
+    templates: [TPL("Brush Nero", "every: 3d")],
+    issues: [
+      openInst("Brush Nero", "keep", "2026-12-06"),
+      openInst("Brush Nero", "drop-1", "2026-12-08"),
+      openInst("Brush Nero", "drop-2", "2026-12-10"),
+      openInst("Brush Nero", "drop-3", "2026-12-17"),
+    ],
+  });
+  const r = await runRolling(ENV());
+  assert.equal(r.collapsed, 3);
+  assert.equal(r.live, 1, "one instance survives");
+  assert.equal(r.created, 0, "and nothing new is created while one is live");
+  const ids = calls.archived.map((a) => a.id ?? a.issueId ?? Object.values(a)[0]);
+  assert.deepEqual(ids.sort(), ["drop-1", "drop-2", "drop-3"]);
+  assert.ok(!ids.includes("keep"), "the earliest copy is the real outstanding work");
+});
+
+test("a single open copy is left alone", async () => {
+  const calls = stubLinear({
+    templates: [TPL("Mop", "every: 14d")],
+    issues: [openInst("Mop", "only", "2026-12-16")],
+  });
+  const r = await runRolling(ENV());
+  assert.equal(r.collapsed, 0);
+  assert.equal(r.live, 1);
+  assert.equal(calls.archived.length, 0, "a future-dated single copy self-corrects after one completion");
+});
+
+test("completed and canceled copies are not collapsed", async () => {
+  // Only OPEN copies stack on the board. Archiving history would destroy the
+  // completion the next cycle counts from.
+  const calls = stubLinear({
+    templates: [TPL("Mop", "every: 14d")],
+    issues: [
+      { id: "done", title: "Mop", dueDate: "2026-11-01", completedAt: "2026-11-02T15:00:00.000Z", assignee: { id: "u1" }, state: { type: "completed" } },
+      { id: "cancelled", title: "Mop", dueDate: "2026-11-15", completedAt: null, assignee: { id: "u1" }, state: { type: "canceled" } },
+      openInst("Mop", "live", "2026-12-01"),
+    ],
+  });
+  const r = await runRolling(ENV());
+  assert.equal(r.collapsed, 0);
+  assert.equal(calls.archived.length, 0);
+});
+
+test("the collapse is capped per run so a backlog cannot blow the subrequest budget", async () => {
+  const issues = [openInst("Brush Nero", "keep", "2026-12-01")];
+  for (let i = 0; i < 9; i++) issues.push(openInst("Brush Nero", `drop-${i}`, `2026-12-1${i}`));
+  const calls = stubLinear({ templates: [TPL("Brush Nero", "every: 3d")], issues });
+  const r = await runRolling({ ...ENV(), ROLLING_COLLAPSE_MAX: "4" });
+  assert.equal(r.collapsed, 4, "stops at the cap; the rest go next run");
+  assert.equal(calls.archived.length, 4);
+});
+
+test("collapsing releases the claim on the date it freed", async () => {
+  const env = ENV();
+  await claimCreate(env, `${TEAM}::Mop@2026-12-17`);
+  stubLinear({
+    templates: [TPL("Mop", "every: 14d")],
+    issues: [openInst("Mop", "keep", "2026-12-03"), openInst("Mop", "drop", "2026-12-17")],
+  });
+  const r = await runRolling(env);
+  assert.equal(r.collapsed, 1);
+  assert.equal(
+    env.DB.rows.has(`${TEAM}::Mop@2026-12-17`),
+    false,
+    "a claim outliving the copy it stood for would block that date forever",
+  );
 });
