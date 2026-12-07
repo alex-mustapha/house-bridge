@@ -8,7 +8,7 @@
 // to drive a Linear-touching path at all.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runRolling } from "../src/recurring.js";
+import { runRolling, inspectRolling } from "../src/recurring.js";
 import { claimCreate, releaseCreateClaim, pruneCreateClaims } from "../src/db.js";
 
 // --- a D1 stand-in -----------------------------------------------------------
@@ -551,4 +551,25 @@ test("an archived completion still moves the clock", async () => {
   const r = await runRolling({ ...ENV(), ROLLING_LEAD_DAYS: "30" });
   assert.equal(r.created, 1);
   assert.equal(calls.created[0].input.dueDate, ymd(11), "completed 3 days ago + 14, archived or not");
+});
+
+test("inspectRolling reports what runRolling sees, and mutates nothing", async () => {
+  // A diagnostic is only worth having if it is exercised: `node --check`
+  // accepts a ReferenceError across scopes, so only CALLING this finds one.
+  const calls = stubLinear({
+    templates: [TPL("Mop", "every: 14d"), TPL("Trash", "estimate: 30m", ["weekly", "monday"])],
+    issues: [
+      openInst("Mop", "live", "2026-12-03"),
+      openInst("Mop", "extra", "2026-12-17"),
+      { id: "old", title: "Mop", dueDate: "2026-11-01", completedAt: "2026-11-02T15:00:00.000Z", archivedAt: "2026-11-20T00:00:00.000Z", assignee: { id: "u1" }, state: { type: "completed" } },
+    ],
+  });
+  const r = await inspectRolling(ENV());
+  assert.equal(r.defs, 1, "only rolling templates are inspected");
+  const mop = r.titles.find((t) => t.title === "Mop");
+  assert.equal(mop.every, "14d");
+  assert.equal(mop.open.length, 2, "both live copies are reported");
+  assert.equal(mop.lastCompleted, "2026-11-02T15:00:00.000Z", "including an archived completion");
+  assert.equal(calls.created.length, 0, "a dry run creates nothing");
+  assert.equal(calls.archived.length, 0, "and archives nothing");
 });

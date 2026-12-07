@@ -1936,6 +1936,39 @@ export async function annotateTemplates(env) {
 // The backstop is the reason a dropped webhook costs a day rather than a cycle.
 // A throw inside `ctx.waitUntil` surfaces nowhere, so the webhook path cannot be
 // trusted on its own — it has silently eaten work in this Worker before.
+// Dry-run inspector: what does runRolling actually SEE? Built because a run
+// that stood down reported `live: 9` and nothing else, and three rounds of
+// reasoning from the outside got the cause wrong twice. Mutates nothing.
+export async function inspectRolling(env, opts = {}) {
+  const defs = (await buildDefs(env)).filter((c) => c.rolling && c.teamId);
+  const only = (opts.title || "").trim().toLowerCase();
+  const wanted = only ? defs.filter((c) => c.title.trim().toLowerCase() === only) : defs;
+  const projectName = choresProject(env);
+  const byTeam = new Map();
+  const out = [];
+  for (const c of wanted) {
+    if (!byTeam.has(c.teamId)) {
+      byTeam.set(c.teamId, await fetchRollingContext(env, c.teamId, projectName));
+    }
+    const ctxT = byTeam.get(c.teamId);
+    const mine = ctxT.issues.filter((n) => n.title === c.title);
+    const open = mine.filter(
+      (n) => !n.archivedAt && !["completed", "canceled"].includes(n.state?.type),
+    );
+    const done = mine
+      .filter((n) => n.completedAt)
+      .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+    out.push({
+      title: c.title,
+      every: c.intervalMonths ? `${c.intervalMonths}m` : `${c.intervalDays}d`,
+      seenInContext: mine.length,
+      open: open.map((n) => ({ id: n.id, due: n.dueDate, state: n.state?.type, archivedAt: n.archivedAt || null })),
+      lastCompleted: done[0] ? done[0].completedAt : null,
+    });
+  }
+  return { contextRows: [...byTeam.values()].map((v) => v.issues.length), defs: wanted.length, titles: out };
+}
+
 export async function runRolling(env, opts = {}) {
   const out = { created: 0, live: 0, raced: 0, waiting: 0, failed: 0, collapsed: 0 };
 

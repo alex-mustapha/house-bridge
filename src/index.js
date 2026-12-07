@@ -62,7 +62,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -275,6 +275,26 @@ async function handleRequest(request, env, ctx) {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
       ctx.waitUntil(handleCron(env));
       return new Response("cron triggered\n", { status: 200 });
+    }
+    // Rolling diagnostics. Runs SYNCHRONOUSLY and returns the tallies, because
+    // the cron path is blind: `live` and `waiting` are both silent, so a run
+    // that decides to do nothing looks identical to one that never ran. A throw
+    // inside ctx.waitUntil surfaces nowhere either, so awaiting it here is the
+    // only way to see an error at all.
+    if (url.pathname === "/rolling") {
+      if (!authed(url, env)) return new Response("Not found", { status: 404 });
+      try {
+        const title = url.searchParams.get("title") || undefined;
+        const r = url.searchParams.get("dry")
+          ? await inspectRolling(env, { title })
+          : await runRolling(env, { title });
+        return new Response(JSON.stringify(r, null, 2), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      } catch (err) {
+        return new Response(`rolling failed: ${err.stack || err.message}`, { status: 500 });
+      }
     }
     if (url.pathname === "/scoreboard") {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
@@ -1061,10 +1081,14 @@ async function handleCron(env) {
   //     date has come inside ROLLING_LEAD_DAYS. Idempotent, so a webhook that
   //     already did the work makes this a no-op.
   try {
+    // Logged unconditionally. Gating this on `created || failed` meant a run
+    // that stood down for every template produced no output at all, which was
+    // indistinguishable from the backstop never running — and that cost real
+    // time to diagnose.
     const r = await runRolling(env);
-    if (r.created || r.failed) {
-      console.log(`Rolling backstop: created ${r.created}, live ${r.live}, waiting ${r.waiting}, failed ${r.failed}`);
-    }
+    console.log(
+      `Rolling backstop: created ${r.created}, live ${r.live}, collapsed ${r.collapsed}, waiting ${r.waiting}, raced ${r.raced}, failed ${r.failed}`,
+    );
   } catch (err) {
     console.error("Rolling backstop failed:", err);
   }
