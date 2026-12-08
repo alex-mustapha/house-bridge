@@ -3,7 +3,7 @@
 
 import { markPrefix } from "./marks.js";
 import { STREAK_FOOTNOTE } from "./streak.js";
-import { windowDaysFor, windowLeft } from "./window.js";
+import { windowDaysFor, windowLeft, dowOfYmd } from "./window.js";
 
 const COLORS = {
   created: 0x2ecc71, // green
@@ -103,6 +103,7 @@ export function buildDigestMessage(
     includeUpcoming = true,
     resolved = [],
     windowByTitle = new Map(),
+    weekdayTitles = new Set(),
     members = [],
   } = {},
 ) {
@@ -148,6 +149,22 @@ export function buildDigestMessage(
   const fmtDate = (ymd) => {
     const [, m, d] = (ymd || "").split("-").map(Number);
     return m ? `${MONTHS[m - 1]} ${d}` : "";
+  };
+  // A chore whose template names weekdays gets its weekday printed: with three
+  // Prep for Coopers queued, "Tue Dec 8" and "Fri Dec 11" are telling apart
+  // where two bare dates are not. Monthly and rolling chores keep the bare date
+  // — see recurring.js weekdayTitles for why this is not keyed on dayMode.
+  //
+  // The day name comes from window.js's dowOfYmd rather than a local Date
+  // round-trip, which is the same reason fmtDate is built from the ymd parts:
+  // a bare YYYY-MM-DD parses as UTC midnight, and reading it back in Eastern
+  // lands on the day before for most of the evening.
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const dateOf = (i) => {
+    if (!i.dueDate) return "";
+    const short = fmtDate(i.dueDate);
+    if (!weekdayTitles?.has?.((i.title || "").trim().toLowerCase())) return short;
+    return `${DAYS[dowOfYmd(i.dueDate)]} ${short}`;
   };
 
   const graced = new Map(); // issue id -> days of window remaining, incl. today
@@ -248,7 +265,7 @@ export function buildDigestMessage(
     if (now.length) {
       parts.push(
         ...now.map((i) => {
-          const when = i.dueDate ? ` — ${fmtDate(i.dueDate)}` : "";
+          const when = i.dueDate ? ` — ${dateOf(i)}` : "";
           return `• [${i.title}](${i.url})${when}${mk(i)}`;
         }),
       );

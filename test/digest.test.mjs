@@ -493,3 +493,47 @@ test("a shared chore is offered once in the dropdowns, not once per person", () 
     assert.equal(labels.filter((l) => l.includes("Open enrollment")).length, 1, row.components[0].custom_id);
   }
 });
+
+// --- weekdays on chores that are due ON a given day -------------------------
+// Three "Prep for Cooper" lines a bare date apart are unreadable. The weekday
+// only goes on chores whose template names weekdays: on a monthly or rolling
+// chore it would imply a day that does not matter.
+
+test("a weekday-scheduled chore shows its weekday in the digest", () => {
+  const m = buildDigestMessage(
+    [mk("2026-10-13", "Alex", "Prep for Cooper"), mk("2026-10-16", "Alex", "Prep for Cooper")],
+    {}, TODAY, [], [], null,
+    { weekdayTitles: new Set(["prep for cooper"]) },
+  );
+  const body = JSON.stringify(m);
+  assert.match(body, /Tue Oct 13/, "Oct 13 2026 is a Tuesday");
+  assert.match(body, /Fri Oct 16/, "Oct 16 2026 is a Friday");
+});
+
+test("a chore not tied to a weekday keeps the bare date", () => {
+  const m = buildDigestMessage(
+    [mk("2026-10-13", "Alex", "Mop")], {}, TODAY, [], [], null,
+    { weekdayTitles: new Set(["prep for cooper"]) },
+  );
+  assert.match(JSON.stringify(m), /Oct 13/);
+  assert.ok(!/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) Oct 13/.test(JSON.stringify(m)));
+});
+
+test("no weekday map at all still renders dates", () => {
+  // The lookup is best-effort: if buildDefs fails, windowByTitle already
+  // degrades to "due date is the deadline" and this must degrade the same way
+  // rather than throwing inside the daily digest.
+  const m = buildDigestMessage([mk("2026-10-13", "Alex", "Prep for Cooper")], {}, TODAY, [], [], null, {});
+  assert.match(JSON.stringify(m), /Oct 13/);
+});
+
+test("the weekday is right on a DST change day", () => {
+  // Nov 1 2026 is both a Sunday and the fall-back date. The day name comes
+  // from window.js's dowOfYmd, so this is really pinning that the digest keeps
+  // using the shared helper instead of a local Date round-trip.
+  const m = buildDigestMessage(
+    [mk("2026-11-01", "Alex", "Prep for Cooper")], {}, "2026-11-02", [], [], null,
+    { weekdayTitles: new Set(["prep for cooper"]) },
+  );
+  assert.match(JSON.stringify(m), /Sun Nov 1/, "Nov 1 2026 is a Sunday, and a DST change day");
+});

@@ -63,7 +63,7 @@ import {
   fetchChoresForCalendar,
 } from "./linear.js";
 import { windowDaysFor, choreOutcome } from "./window.js";
-import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, weekdayTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -164,6 +164,10 @@ async function dayStatus(env, userName) {
   // own idea of what "overdue" means. A missing window means the due date is
   // the deadline, which is what windowDaysFor returns for an unknown title.
   const windows = await windowByTitle(env);
+  // Which chores are due on a NAMED DAY of the week, so the surfaces can print
+  // it. See weekdayTitles() for why this is not derived from dayMode.
+  const onDays = await weekdayTitles(env);
+  const onDay = (i) => onDays.has((i.title || "").trim().toLowerCase());
   const isOverdue = (i) =>
     !!i.dueDate &&
     choreOutcome({
@@ -203,6 +207,7 @@ async function dayStatus(env, userName) {
       url: i.url,
       dueDate: i.dueDate,
       overdue: isOverdue(i),
+      onDay: onDay(i),
       steps: steps(i.description),
     }));
     // What they finished today (Eastern completion date), most recent first.
@@ -234,7 +239,10 @@ async function dayStatus(env, userName) {
       const theirs = (await fetchAssignedActiveIssues(env, other.id))
         .filter((i) => i.project?.name !== recurring && i.dueDate && i.dueDate <= today)
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
-        .map((i) => ({ title: i.title, url: i.url, dueDate: i.dueDate, overdue: isOverdue(i) }));
+        .map((i) => ({
+          title: i.title, url: i.url, dueDate: i.dueDate,
+          overdue: isOverdue(i), onDay: onDay(i),
+        }));
       if (theirs.length) others.push({ name: other.name || other.displayName, tasks: theirs });
     }
 
@@ -1311,6 +1319,7 @@ async function buildDigestPayload(env) {
   // Per-template completion windows. Looked up from the templates because the
   // spawned copies deliberately do not carry description directives.
   const windows = await windowByTitle(env);
+  const weekdays = await weekdayTitles(env);
 
   // The household, for chores labelled `both`: same source rotation uses, so
   // there is no new config to keep in step.
@@ -1342,7 +1351,7 @@ async function buildDigestPayload(env) {
   let level = null;
   let withMenu = null;
   for (const lvl of LEVELS) {
-    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, windowByTitle: windows, members });
+    msg = buildDigestMessage(shown, mentions, today, [], anytime, marks, { ...lvl, resolved, windowByTitle: windows, weekdayTitles: weekdays, members });
     withMenu = { ...msg, components };
     level = lvl.label;
     if (digestBytes(withMenu) <= DIGEST_BUDGET_BYTES) break;

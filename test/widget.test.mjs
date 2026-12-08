@@ -161,6 +161,8 @@ const dated = {
   tasks: [
     { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", overdue: true, steps: "- [ ] under the bed" },
     { title: "Trash", url: "https://linear.app/x/2", dueDate: "2026-12-07", overdue: false, steps: null },
+    { title: "Prep for Cooper", url: "https://linear.app/x/7", dueDate: "2026-12-08", onDay: true, steps: null },
+    { title: "Prep for Cooper", url: "https://linear.app/x/8", dueDate: "2026-12-11", onDay: true, steps: null },
     { title: "Whenever", url: "https://linear.app/x/3", dueDate: null, steps: null },
   ],
   completed: [],
@@ -242,4 +244,44 @@ test("the page does not decide overdue for itself", () => {
 test("the other person's out-of-window chores are flagged too", () => {
   const html = runRender("Alex", dated).get("unassignedwrap").innerHTML;
   assert.ok(html.includes(WARN), "overdue marker missing from the other person's list");
+});
+
+// --- weekday on the ones that are due ON a day ------------------------------
+
+test("a chore due on a named weekday shows the weekday", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.match(html, /Tue Dec 8/, "Dec 8 2026 is a Tuesday");
+  assert.match(html, /Fri Dec 11/, "Dec 11 2026 is a Friday");
+});
+
+test("two queued copies of the same chore are told apart by their day", () => {
+  // The whole point: three Prep for Coopers in the list are indistinguishable
+  // as bare dates.
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.ok(html.indexOf("Tue Dec 8") < html.indexOf("Fri Dec 11"));
+});
+
+test("a chore NOT tied to a weekday keeps the bare date", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  const mop = html.slice(html.indexOf("Mop"), html.indexOf("Trash"));
+  assert.match(mop, /Dec 3/);
+  assert.ok(
+    !/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) Dec 3/.test(mop),
+    "a rolling chore must not imply its weekday matters",
+  );
+});
+
+test("the weekday is the server's call, not the page's", () => {
+  const flagless = { ...dated, tasks: [{ title: "Prep for Cooper", url: "u", dueDate: "2026-12-08", steps: null }] };
+  const html = runRender("Alex", flagless).get("list").innerHTML;
+  assert.ok(!/Tue/.test(html), "page added a weekday the server did not ask for");
+});
+
+test("weekday and overdue marker coexist on one date line", () => {
+  const both = {
+    ...dated,
+    tasks: [{ title: "Prep for Cooper", url: "u", dueDate: "2026-12-08", onDay: true, overdue: true, steps: null }],
+  };
+  const html = runRender("Alex", both).get("list").innerHTML;
+  assert.match(html, /⚠️ Tue Dec 8/);
 });

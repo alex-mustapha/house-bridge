@@ -208,9 +208,15 @@ export function renderWidgetPage(user, status) {
   // the due date has passed, which for anything with a window is normal and
   // not worth a glyph. The server decides this (src/window.js); the page only
   // draws it, so the widget cannot drift from the digest and the recap.
+  // onDay means the template names a weekday (Sun/Tue/Fri), so the day IS
+  // the requirement and gets printed: three Prep for Coopers in the queue read
+  // as Tue / Fri / Sun instead of three bare dates. A monthly or rolling chore
+  // keeps the short form — a weekday there would imply a day that does not
+  // matter. The server decides which is which (recurring.js weekdayTitles).
   function when(t, extra) {
+    const label = t.onDay ? fmtDue(t.dueDate) : fmtShort(t.dueDate);
     return '<span class="' + (extra || '') + 'when' + (t.overdue ? ' over' : '') + '">' +
-      (t.overdue ? "⚠️ " : "") + esc(fmtShort(t.dueDate)) + '</span>';
+      (t.overdue ? "⚠️ " : "") + esc(label) + '</span>';
   }
   function render(s) {
     const card = document.getElementById("card");

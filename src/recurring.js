@@ -1568,6 +1568,28 @@ export async function rotationMemberNames(env) {
 export const judgedAtPeriodEnd = (c) =>
   c?.dayMode === "rhythm" && ["weekly", "biweekly", "triweekly"].includes(c?.cadence);
 
+// Titles whose template names actual WEEKDAYS — "weekly on Sun/Tue/Fri", "every
+// other Sat". For these the day of the week is the requirement, so the surfaces
+// print it: with three Prep for Coopers queued, "Tue Dec 8" and "Fri Dec 11"
+// are telling apart, where two bare dates are not.
+//
+// Deliberately NOT keyed on dayMode. `dayMode` defaults to "required" for
+// everything that is not explicitly `rhythm`, so it would stamp a weekday on
+// monthly chores (due on the 1st, whatever day that is) and on rolling ones
+// (due N days after you last did it) — implying Thursday matters to Mop when
+// nothing about Mop cares. Weekday labels are the honest signal.
+export async function weekdayTitles(env) {
+  const out = new Set();
+  try {
+    for (const c of await buildDefs(env)) {
+      if (c.days?.length) out.add((c.title || "").trim().toLowerCase());
+    }
+  } catch (e) {
+    console.error("weekdayTitles failed (dates shown without weekdays):", e.message);
+  }
+  return out;
+}
+
 export async function windowByTitle(env) {
   const out = new Map();
   try {
