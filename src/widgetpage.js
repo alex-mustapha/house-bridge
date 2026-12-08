@@ -92,6 +92,10 @@ export function renderWidgetPage(user, status) {
      gets the smaller type. */
   li .tw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
   li .when { font-size: 12px; opacity: .7; font-variant-numeric: tabular-nums; }
+  /* Outside its window: the date is the thing that explains why, so the marker
+     sits on the date rather than on the title. Full opacity and bold, because
+     .when is deliberately quiet and a quiet overdue flag is no flag at all. */
+  li .when.over { opacity: 1; font-weight: 700; }
   #leisurewrap { margin-top: 22px; }
   .leisurebtn {
     width: 100%; padding: 14px; border-radius: 14px; font-size: 16px; font-weight: 600;
@@ -200,6 +204,14 @@ export function renderWidgetPage(user, status) {
     const MO = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     return m ? MO[m-1] + " " + d : "";
   }
+  // A chore's date line. ⚠️ means the window has CLOSED — not merely that
+  // the due date has passed, which for anything with a window is normal and
+  // not worth a glyph. The server decides this (src/window.js); the page only
+  // draws it, so the widget cannot drift from the digest and the recap.
+  function when(t, extra) {
+    return '<span class="' + (extra || '') + 'when' + (t.overdue ? ' over' : '') + '">' +
+      (t.overdue ? "⚠️ " : "") + esc(fmtShort(t.dueDate)) + '</span>';
+  }
   function render(s) {
     const card = document.getElementById("card");
     const badge = document.getElementById("badge");
@@ -229,7 +241,9 @@ export function renderWidgetPage(user, status) {
       list.innerHTML = '<div class="empty">Nice work — nothing left today. 🎉</div>';
       who.textContent = ${JSON.stringify(title)};
     } else {
-      badge.textContent = "📋";
+      // One glance at the card should say whether anything has actually blown
+      // its window, not just that chores exist.
+      badge.textContent = tasks.some((t) => t.overdue) ? "⚠️" : "📋";
       count.textContent = s.remaining + (s.remaining === 1 ? " chore left" : " chores left");
       who.textContent = KEY
         ? "✓ done · 😴 tomorrow · ✖ not doing it · tap a chore to open"
@@ -253,7 +267,7 @@ export function renderWidgetPage(user, status) {
         // the list carrying an older date is the whole point. Deliberately a
         // bare date and not "N days late" — lateness is subjective here.
         const label = '<span class="tw"><span class="t">' + t2 + '</span>' +
-          (t.dueDate ? '<span class="when">' + esc(fmtShort(t.dueDate)) + '</span>' : '') +
+          (t.dueDate ? when(t) : '') +
           '</span>';
         const head = hasSteps
           ? '<button class="open steps-toggle" data-steps="' + idx + '" aria-expanded="false">' +
@@ -285,7 +299,7 @@ export function renderWidgetPage(user, status) {
           '<ul class="sublist">' + o.tasks.map((t) =>
             '<li><a class="open" href="' + esc(t.url || LINEAR_URL) + '">' +
             '<span class="dot"></span><span class="t">' + esc(t.title) + '</span>' +
-            (t.dueDate ? '<span class="chev when">' + esc(fmtShort(t.dueDate)) + '</span>' : '') +
+            (t.dueDate ? when(t, "chev ") : '') +
             '</a>' + grab(t) + '</li>'
           ).join("") + '</ul>';
       }

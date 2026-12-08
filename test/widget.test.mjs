@@ -159,12 +159,12 @@ function runRender(user, s) {
 const dated = {
   done: false, remaining: 3, streak: 0,
   tasks: [
-    { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", steps: "- [ ] under the bed" },
-    { title: "Trash", url: "https://linear.app/x/2", dueDate: "2026-12-07", steps: null },
+    { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", overdue: true, steps: "- [ ] under the bed" },
+    { title: "Trash", url: "https://linear.app/x/2", dueDate: "2026-12-07", overdue: false, steps: null },
     { title: "Whenever", url: "https://linear.app/x/3", dueDate: null, steps: null },
   ],
   completed: [],
-  others: [{ name: "Kristal", tasks: [{ title: "Laundry", url: "https://linear.app/x/4", dueDate: "2026-12-05" }] }],
+  others: [{ name: "Kristal", tasks: [{ title: "Laundry", url: "https://linear.app/x/4", dueDate: "2026-12-05", overdue: true }] }],
   anytime: [],
   unassignedSoon: [],
 };
@@ -199,4 +199,47 @@ test("the other person's chores carry their date too", () => {
   const html = runRender("Alex", dated).get("unassignedwrap").innerHTML;
   assert.match(html, /Laundry/);
   assert.match(html, /Dec 5/);
+});
+
+// --- outside the window -----------------------------------------------------
+// `overdue` is NOT "the due date has passed": a chore with a window is meant
+// to sit past its due date. It means the window has closed. The server decides
+// that (src/window.js) and the page must not invent its own rule.
+
+const WARN = "⚠️";
+
+test("a chore outside its window is flagged, one inside it is not", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  const mop = html.slice(html.indexOf("Mop"), html.indexOf("Trash"));
+  const trash = html.slice(html.indexOf("Trash"));
+  assert.ok(mop.includes(WARN), "the out-of-window chore lost its marker");
+  assert.ok(!trash.includes(WARN), "an in-window chore must NOT be flagged");
+});
+
+test("the flagged date is emphasised, not just prefixed", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.match(html, /class="when over"/, "overdue date is styled the same as a normal one");
+});
+
+test("the card badge warns when anything is outside its window", () => {
+  assert.equal(runRender("Alex", dated).get("badge").textContent, WARN);
+});
+
+test("the badge stays neutral when every chore is still inside its window", () => {
+  const ok = { ...dated, tasks: dated.tasks.map((t) => ({ ...t, overdue: false })) };
+  assert.equal(runRender("Alex", ok).get("badge").textContent, "\u{1F4CB}");
+  assert.ok(!runRender("Alex", ok).get("list").innerHTML.includes(WARN));
+});
+
+test("the page does not decide overdue for itself", () => {
+  // No date arithmetic in the page: if it ever compares dueDate to today, the
+  // widget and the digest can disagree about the same chore.
+  const flagless = { ...dated, tasks: [{ title: "Mop", url: "u", dueDate: "2020-01-01", steps: null }] };
+  const html = runRender("Alex", flagless).get("list").innerHTML;
+  assert.ok(!html.includes(WARN), "the page flagged an old date the server did not mark overdue");
+});
+
+test("the other person's out-of-window chores are flagged too", () => {
+  const html = runRender("Alex", dated).get("unassignedwrap").innerHTML;
+  assert.ok(html.includes(WARN), "overdue marker missing from the other person's list");
 });

@@ -62,6 +62,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
+import { windowDaysFor, choreOutcome } from "./window.js";
 import { rotationMemberNames, windowByTitle, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
@@ -158,6 +159,18 @@ async function dayStatus(env, userName) {
   const today = localDate(new Date()).ymd;
   const recurring = recurringProject(env);
   const unassignedSoon = await unassignedDueSoon(env);
+  // Windows come from the templates, and whether a chore is OUTSIDE its window
+  // is decided by window.js like everywhere else — the widget does not get its
+  // own idea of what "overdue" means. A missing window means the due date is
+  // the deadline, which is what windowDaysFor returns for an unknown title.
+  const windows = await windowByTitle(env);
+  const isOverdue = (i) =>
+    !!i.dueDate &&
+    choreOutcome({
+      dueDate: i.dueDate,
+      today,
+      windowDays: windowDaysFor(i.title, windows, i.dueDate),
+    }).kind === "missed";
   if (userName) {
     const users = await getUsers(env);
     const u = users.find((x) =>
@@ -189,6 +202,7 @@ async function dayStatus(env, userName) {
       title: i.title,
       url: i.url,
       dueDate: i.dueDate,
+      overdue: isOverdue(i),
       steps: steps(i.description),
     }));
     // What they finished today (Eastern completion date), most recent first.
@@ -220,7 +234,7 @@ async function dayStatus(env, userName) {
       const theirs = (await fetchAssignedActiveIssues(env, other.id))
         .filter((i) => i.project?.name !== recurring && i.dueDate && i.dueDate <= today)
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
-        .map((i) => ({ title: i.title, url: i.url, dueDate: i.dueDate }));
+        .map((i) => ({ title: i.title, url: i.url, dueDate: i.dueDate, overdue: isOverdue(i) }));
       if (theirs.length) others.push({ name: other.name || other.displayName, tasks: theirs });
     }
 
