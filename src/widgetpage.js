@@ -86,6 +86,12 @@ export function renderWidgetPage(user, status) {
   li .open span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   li .dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(255,255,255,.9); flex: none; }
   li .chev { margin-left: auto; opacity: .6; font-size: 18px; }
+  /* A chore's title and its date stack vertically. Side by side they compete
+     with the three action buttons, and on a phone the title ellipses away
+     instead. .when is declared AFTER .chev so a span carrying both classes
+     gets the smaller type. */
+  li .tw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  li .when { font-size: 12px; opacity: .7; font-variant-numeric: tabular-nums; }
   #leisurewrap { margin-top: 22px; }
   .leisurebtn {
     width: 100%; padding: 14px; border-radius: 14px; font-size: 16px; font-weight: 600;
@@ -186,6 +192,14 @@ export function renderWidgetPage(user, status) {
     const MO = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     return WD[new Date(Date.UTC(y,m-1,d)).getUTCDay()] + " " + MO[m-1] + " " + d;
   }
+  // Same shape as the Discord digest ("Dec 7"), no weekday: this sits under a
+  // chore title on a narrow screen, where the day name is just width.
+  function fmtShort(ymd) {
+    if (!ymd) return "";
+    const [, m, d] = ymd.split("-").map(Number);
+    const MO = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    return m ? MO[m-1] + " " + d : "";
+  }
   function render(s) {
     const card = document.getElementById("card");
     const badge = document.getElementById("badge");
@@ -235,12 +249,17 @@ export function renderWidgetPage(user, status) {
         // The ↗ keeps the old behaviour available for anyone who wants the
         // full issue.
         const hasSteps = !!t.steps;
+        // The date is the age signal: the list is oldest-first, so the top of
+        // the list carrying an older date is the whole point. Deliberately a
+        // bare date and not "N days late" — lateness is subjective here.
+        const label = '<span class="tw"><span class="t">' + t2 + '</span>' +
+          (t.dueDate ? '<span class="when">' + esc(fmtShort(t.dueDate)) + '</span>' : '') +
+          '</span>';
         const head = hasSteps
           ? '<button class="open steps-toggle" data-steps="' + idx + '" aria-expanded="false">' +
-              '<span class="dot"></span><span class="t">' + t2 + '</span>' +
+              '<span class="dot"></span>' + label +
               '<span class="caret">▾</span></button>'
-          : '<a class="open" href="' + href + '"><span class="dot"></span>' +
-              '<span class="t">' + t2 + '</span>' +
+          : '<a class="open" href="' + href + '"><span class="dot"></span>' + label +
               (KEY ? '' : '<span class="chev">›</span>') + '</a>';
         const body = hasSteps
           ? '<div class="steps" id="steps-' + idx + '" hidden>' + renderSteps(t.steps) +
@@ -265,8 +284,9 @@ export function renderWidgetPage(user, status) {
         html += '<div class="donehdr">' + esc(o.name) + " · " + o.tasks.length + ' left</div>' +
           '<ul class="sublist">' + o.tasks.map((t) =>
             '<li><a class="open" href="' + esc(t.url || LINEAR_URL) + '">' +
-            '<span class="dot"></span><span class="t">' + esc(t.title) + '</span></a>' +
-            grab(t) + '</li>'
+            '<span class="dot"></span><span class="t">' + esc(t.title) + '</span>' +
+            (t.dueDate ? '<span class="chev when">' + esc(fmtShort(t.dueDate)) + '</span>' : '') +
+            '</a>' + grab(t) + '</li>'
           ).join("") + '</ul>';
       }
       // Undated work, oldest first — the only place it surfaces on the phone.

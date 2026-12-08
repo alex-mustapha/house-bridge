@@ -182,7 +182,15 @@ async function dayStatus(env, userName) {
         .filter((l) => !/^\s*—\s*\[recurring template/.test(l))
         .join("\n")
         .trim() || null;
-    const tasks = items.map((i) => ({ title: i.title, url: i.url, steps: steps(i.description) }));
+    // `dueDate` rides along so the widget can show how old each chore is.
+    // The list is already oldest-first; without the date the ordering is
+    // invisible and a three-day-old chore looks exactly like today's.
+    const tasks = items.map((i) => ({
+      title: i.title,
+      url: i.url,
+      dueDate: i.dueDate,
+      steps: steps(i.description),
+    }));
     // What they finished today (Eastern completion date), most recent first.
     const completed = (await fetchRecentCompletedAssigned(env, u.id))
       .filter(

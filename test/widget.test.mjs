@@ -102,3 +102,101 @@ test(
     assert.ok(!/leisure/i.test(renderWidgetPage("", status)));
   },
 );
+
+// ---------------------------------------------------------------------------
+// Actually RUN the page's render() against a DOM stub. Matching the source
+// string proves nothing about what lands in the list: the rows are built by
+// string concatenation inside a function that these tests never called until
+// now, so a date added to one branch and not the other would pass unnoticed.
+// ---------------------------------------------------------------------------
+
+function fakeDom() {
+  const nodes = new Map();
+  const el = () => ({
+    textContent: "",
+    innerHTML: "",
+    hidden: false,
+    dataset: {},
+    className: "",
+    classList: { add() {}, remove() {}, contains: () => false },
+    addEventListener() {},
+    setAttribute() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+  });
+  const document = {
+    hidden: false,
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, el());
+      return nodes.get(id);
+    },
+    addEventListener() {},
+  };
+  return { nodes, document };
+}
+
+// Runs the served script with `s` as the server-side first paint, then returns
+// the rendered element map.
+function runRender(user, s) {
+  const script = scriptsFrom(renderWidgetPage(user, s))[0];
+  const { nodes, document } = fakeDom();
+  vm.runInNewContext(script, {
+    document,
+    location: { search: "?key=secret" },
+    fetch: () => Promise.reject(new Error("offline")),
+    setInterval() {},
+    setTimeout() {},
+    URLSearchParams,
+    Date,
+    encodeURIComponent,
+    String,
+    Promise,
+  });
+  return nodes;
+}
+
+const dated = {
+  done: false, remaining: 3, streak: 0,
+  tasks: [
+    { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", steps: "- [ ] under the bed" },
+    { title: "Trash", url: "https://linear.app/x/2", dueDate: "2026-12-07", steps: null },
+    { title: "Whenever", url: "https://linear.app/x/3", dueDate: null, steps: null },
+  ],
+  completed: [],
+  others: [{ name: "Kristal", tasks: [{ title: "Laundry", url: "https://linear.app/x/4", dueDate: "2026-12-05" }] }],
+  anytime: [],
+  unassignedSoon: [],
+};
+
+test("every dated chore in the main list renders its date", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.match(html, /Dec 3/, "the chore WITH a checklist (button branch) lost its date");
+  assert.match(html, /Dec 7/, "the chore WITHOUT a checklist (link branch) lost its date");
+});
+
+test("the dates read top-down in the list's own order", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.ok(
+    html.indexOf("Dec 3") < html.indexOf("Dec 7"),
+    "rows must keep the server's oldest-first order; the date is the age cue",
+  );
+});
+
+test("an undated chore renders no date rather than an empty one", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  const row = html.slice(html.indexOf("Whenever"));
+  assert.ok(!/class="when"/.test(row), "undated chore emitted a blank date span");
+});
+
+test("the date is a plain date, never a lateness count", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  assert.ok(!/days? (late|left|old)/i.test(html), "lateness wording is back in the widget");
+  assert.ok(!/overdue/i.test(html));
+});
+
+test("the other person's chores carry their date too", () => {
+  const html = runRender("Alex", dated).get("unassignedwrap").innerHTML;
+  assert.match(html, /Laundry/);
+  assert.match(html, /Dec 5/);
+});
