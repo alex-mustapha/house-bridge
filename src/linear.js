@@ -203,10 +203,23 @@ export async function getCanceledStateId(env, teamId) {
 // Cancel the best-matching active chore: it stops being work you owe, but is
 // recorded as "decided not to" rather than counted as done. Mirrors
 // markChoreDone so both surfaces behave the same.
-export async function cancelChore(env, match) {
+// `rolling` is the set of rolling titles, passed in because recurring.js imports
+// from THIS file and cannot be imported back. Cancelling a rolling chore is a no-op with extra steps: the
+// clock only moves on completion, so the next morning's run recreates it on the
+// same date. Refuse it and say what to do instead.
+export async function cancelChore(env, match, rolling = new Set()) {
   const matches = await findActiveByTitle(env, match, choreProjects(env));
   if (!matches.length) return { ok: false, message: `No active task matching "${match}"` };
   const issue = pickBestMatch(matches, match);
+  if (rolling?.has?.((issue.title || "").trim().toLowerCase())) {
+    return {
+      ok: false,
+      rolling: true,
+      title: issue.title,
+      message: `"${issue.title}" repeats from its last completion, so it can't be cancelled — ` +
+        `it would just come back tomorrow. Finish it late, or hand it to the other person.`,
+    };
+  }
   const stateId = await getCanceledStateId(env, issue.team.id);
   if (!stateId) return { ok: false, message: "No Canceled state found on this team" };
   const res = await setIssueState(env, issue.id, stateId);
@@ -215,18 +228,6 @@ export async function cancelChore(env, match) {
     : { ok: false, message: "Update failed" };
 }
 
-// Title-matched snooze, mirroring cancelChore/markChoreDone so the widget's
-// button is the same shape as its other actions. `today` is passed in because
-// the Eastern-calendar helper lives in recurring.js, which imports from here.
-export async function snoozeChore(env, match, today) {
-  const matches = await findActiveByTitle(env, match, choreProjects(env));
-  if (!matches.length) return { ok: false, message: `No active task matching "${match}"` };
-  const issue = pickBestMatch(matches, match);
-  const r = await snoozeIssue(env, issue.id, { dueDate: issue.dueDate, today, days: 1 });
-  return r.ok
-    ? { ok: true, title: issue.title, to: r.to, message: `Snoozed "${issue.title}" to ${r.to}` }
-    : { ok: false, message: "Update failed" };
-}
 
 // Pick which of several title matches the user meant.
 //
@@ -266,18 +267,6 @@ export async function findActiveByTitle(env, text, projects) {
   return data.issues?.nodes || [];
 }
 
-// Push/set an issue's due date (YYYY-MM-DD). Used by the /chore snooze command.
-export async function updateIssueDueDate(env, id, dueDate) {
-  const mutation = `
-    mutation SetDue($id: String!, $dueDate: TimelessDate!) {
-      issueUpdate(id: $id, input: { dueDate: $dueDate }) {
-        success
-        issue { identifier title dueDate }
-      }
-    }`;
-  const data = await linearQuery(env, mutation, { id, dueDate });
-  return data.issueUpdate;
-}
 
 // Recurring templates whose title contains `text` (for /chore pause chore:).
 export async function findTemplatesByTitle(env, text, projectName) {
@@ -905,9 +894,11 @@ export async function fetchIssueBrief(env, id) {
 // today" sticks instead of being undone by the next run. Best-effort: a failed
 // tag must never fail the claim itself.
 // Tag a chore as deliberately rescheduled, so the reconcile pass leaves it
-// where it was put. Applied by `/chores snooze` and — via the webhook — by any
-// due-date change made straight in Linear, because a date dragged by hand is
-// just as deliberate as one moved by the command.
+// where it was put. Applied via the webhook to any due-date change made
+// straight in Linear: a date dragged by hand is deliberate, and without this
+// marker reconcile cannot tell it from a stale copy and archives it overnight.
+// This OUTLIVED the snooze feature on purpose — the action is gone, dragging a
+// date in Linear is not.
 export async function markSnoozed(env, id) {
   try {
     const brief = await fetchIssueBrief(env, id);
@@ -922,24 +913,6 @@ export async function markSnoozed(env, id) {
   }
 }
 
-// Push a chore's due date out by `days`, ANCHORED TO TODAY when it's already
-// overdue. Snoozing used to add days to the stored due date, so "+1 day" on
-// something three days late just moved it to two days late — still overdue,
-// still on the board. Useless for a one-tap button, and not what anyone means
-// by "push it to tomorrow". A future-dated chore still moves relative to its
-// own date, so snoozing never pulls a date earlier.
-//
-// Also applies the `snoozed` label, which is the thing that stops the reconcile
-// pass treating a hand-moved date as a stale copy and archiving it overnight.
-export async function snoozeIssue(env, id, { dueDate, today, days = 1 } = {}) {
-  const base = !dueDate || dueDate < today ? today : dueDate;
-  const [y, m, d] = base.split("-").map(Number);
-  const to = new Date(Date.UTC(y, m - 1, d + Math.max(1, days))).toISOString().slice(0, 10);
-  const res = await updateIssueDueDate(env, id, to);
-  if (!res?.success) return { ok: false, to };
-  const marked = await markSnoozed(env, id);
-  return { ok: true, to, marked };
-}
 
 export async function markClaimed(env, id) {
   try {

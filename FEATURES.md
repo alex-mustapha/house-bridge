@@ -268,7 +268,6 @@ Discord for the in-channel version. **After editing commands, re-register** (hit
 /chores done chore:<name>                 mark a chore done
 /chores claim chore:<name> [assignee:]    take ownership (default: you)
 /chores unclaim chore:<name>              drop one of your chores to unassigned
-/chores snooze chore:<name> [days:N]      push a due date out (default 1)
 /chores skip chore:<name>                 skip the current copy (returns next cycle)
 /chores add title:<…> [due:] [assignee:]  add a one-off chore (→ Ad Hoc, no due date by default)
 ```
@@ -282,7 +281,7 @@ Discord for the in-channel version. **After editing commands, re-register** (hit
 /chores help                              the command reference
 ```
 
-`done` / `claim` / `unclaim` / `snooze` / `skip` search both **House Chores** and
+`done` / `claim` / `unclaim` / `skip` search both **House Chores** and
 **Ad Hoc**. `claim` autocomplete lists only unassigned chores; `unclaim` lists
 only your own. Ownership is matched by Linear **user id**, not name.
 
@@ -608,17 +607,16 @@ key), `LINEAR_WEBHOOK_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_BOT_TOKEN`,
 
 ### Snoozing and rescheduling
 
-Pushing a chore out puts it on a date its template never generates — which is
-exactly what a stale copy left by a schedule change looks like. Reconcile would
-archive it, so a moved chore is tagged **`snoozed`** and reconcile skips it.
+There is no snooze. Do a chore when you can; if a calendar chore is missed it
+is simply late, and a rolling chore was never on a deadline to begin with.
 
-- **`/chores snooze`** tags it, and warns in its reply if the tag fails.
-- **A due date changed by hand in Linear** is tagged too, via the webhook — a
-  dragged date is just as deliberate as a commanded one.
-- The overdue sweep measures lateness from the **new** due date, so snoozing
-  genuinely buys time rather than just deferring the axe.
+What remains is the **`snoozed` label**, which exists for dates moved BY HAND.
+Dragging a due date in Linear puts a chore on a date its template never
+generates — indistinguishable from a stale copy left by a schedule change — so
+reconcile would archive it overnight. The webhook tags any hand-made due-date
+change, and reconcile skips anything carrying the tag.
 
-It will still be removed if you **pause the chore's template** (its future
-copies are retracted by design), if a **global pause** covers the new date, or
-— for weekly-or-more-frequent chores — if it ends up more than
+A hand-moved chore is still removed if you **pause its template** (future copies
+are retracted by design), if a **global pause** covers the new date, or — for
+weekly-or-more-frequent calendar chores — if it ends up more than
 `SWEEP_GRACE_DAYS` past the date you moved it to.

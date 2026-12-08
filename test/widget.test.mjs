@@ -68,15 +68,17 @@ test("active secondary lists are NOT styled as completed", () => {
   assert.match(html, /ul\.donelist li a \.t \{ text-decoration: line-through/);
 });
 
-test("an in-flight snooze does not use the done styling", () => {
+test("snooze is gone from the widget entirely", () => {
+  // Removed by design: do it when you can, and a missed calendar chore is
+  // simply late. A stray button would post to an endpoint that no longer exists.
   const html = renderWidgetPage("Alex", status);
-  assert.match(html, /li\.working/, "snooze needs a neutral in-flight class");
-  assert.match(html, /"working"/, "and the handler must apply it");
+  assert.ok(!/snooze/i.test(html), "snooze survived somewhere in the page");
+  assert.ok(!html.includes("\u{1F634}"), "the sleeping-face glyph is still rendered");
 });
 
-test("the three row actions map to their endpoints by class name", () => {
+test("the two row actions map to their endpoints by class name", () => {
   const src = scriptsFrom(renderWidgetPage("Alex", status))[0];
-  assert.match(src, /closest\("\.done, \.snooze, \.cancel"\)/);
+  assert.match(src, /closest\("\.done, \.cancel"\)/);
   assert.match(src, /"\/" \+ kind \+ "\?match="/, "class name is the endpoint name");
 });
 
@@ -159,7 +161,7 @@ function runRender(user, s) {
 const dated = {
   done: false, remaining: 3, streak: 0,
   tasks: [
-    { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", overdue: true, steps: "- [ ] under the bed" },
+    { title: "Mop", url: "https://linear.app/x/1", dueDate: "2026-12-03", overdue: true, rolling: true, steps: "- [ ] under the bed" },
     { title: "Trash", url: "https://linear.app/x/2", dueDate: "2026-12-07", overdue: false, steps: null },
     { title: "Prep for Cooper", url: "https://linear.app/x/7", dueDate: "2026-12-08", onDay: true, steps: null },
     { title: "Prep for Cooper", url: "https://linear.app/x/8", dueDate: "2026-12-11", onDay: true, steps: null },
@@ -284,4 +286,22 @@ test("weekday and overdue marker coexist on one date line", () => {
   };
   const html = runRender("Alex", both).get("list").innerHTML;
   assert.match(html, /⚠️ Tue Dec 8/);
+});
+
+// --- cancel is not offered on rolling chores --------------------------------
+// Cancelling one never moves its clock, so the generator recreates it the next
+// morning on the same date. The only honest moves are finish it late or hand
+// it over, so the button is absent rather than present-and-refused.
+
+test("a rolling chore gets no cancel button", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  const mop = html.slice(html.indexOf("Mop"), html.indexOf("Trash"));
+  assert.ok(!/class="cancel"/.test(mop), "rolling chore still offers cancel");
+  assert.match(mop, /class="done"/, "but it must still be completable");
+});
+
+test("a calendar chore keeps its cancel button", () => {
+  const html = runRender("Alex", dated).get("list").innerHTML;
+  const trash = html.slice(html.indexOf("Trash"), html.indexOf("Prep for Cooper"));
+  assert.match(trash, /class="cancel"/, "non-rolling chores must stay cancellable");
 });

@@ -315,7 +315,6 @@ everywhere** (digest, weekly recap, `chore_log` status, monthly review). One def
 | `GET /webhooklog?key=…[&n=30]` | The last webhook arrivals and what became of each (accepted / bad-signature / stale / handler-threw). |
 | `GET /webhookcheck?key=…` | Linear’s own view of the webhook registration. |
 | `GET /refresh-digest?key=…` | Forces the in-place re-render of today’s digest message. |
-| `GET /snooze?key=…&match=bathroom` | Pushes the soonest-due matching chore out **one day**, anchored to today so an overdue chore lands on tomorrow. Powers the widget's 😴 and the digest's snooze row. Anything further out is a manual due-date edit. |
 | `GET /recent-done?key=…&days=21` | What the `needswork` autocomplete would offer, plus its in-Worker timing. That path runs inside Discord's 3s autocomplete budget and can't be exercised without signing an interaction. |
 | `GET /` | Health check — returns `linear-discord-bridge ok`. |
 
@@ -384,7 +383,7 @@ Ed25519-verified) for custom slash commands.
 
 | Group | Subcommands |
 |---|---|
-| Day-to-day | `done` · `claim` · `unclaim` · `snooze` · `skip` · `add` |
+| Day-to-day | `done` · `claim` · `unclaim` · `skip` · `add` |
 | Pause / resume | `pause` (`everyone:` / `user:` / `chore:`) · `resume` · `pauses` |
 | Scheduling | `sync` (generate now) · `reshuffle` (re-rotate upcoming chores) · `calendar` |
 | Tuning | `weight` (per-person load) · `help` |

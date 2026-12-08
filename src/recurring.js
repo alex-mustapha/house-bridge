@@ -790,7 +790,8 @@ export async function runWeek(env, opts = {}) {
       if (!titlesWithDef.has(key)) continue; // no template -> leave it
       if (accumulatingTitles.has(key)) continue; // may be a make-up
       if (rollingTitles.has(key)) continue; // scheduled from completion, not the calendar
-      // Deliberately moved by `/chores snooze`. A snoozed chore sits on a date
+      // A due date moved by hand in Linear is tagged `snoozed` by the webhook.
+      // Such a chore sits on a date
       // its template never generates, which is indistinguishable from a stale
       // copy left behind by a schedule change — so without this marker the next
       // reconcile archives the very thing someone just asked to postpone.
@@ -1578,6 +1579,22 @@ export const judgedAtPeriodEnd = (c) =>
 // monthly chores (due on the 1st, whatever day that is) and on rolling ones
 // (due N days after you last did it) — implying Thursday matters to Mop when
 // nothing about Mop cares. Weekday labels are the honest signal.
+// Titles that are scheduled from the last completion. Surfaces use this to
+// decide what a chore may be DONE TO: a rolling chore cannot be cancelled,
+// because cancelling never moves its clock, so the generator just recreates it
+// the next morning on the same date. Finish it late, or hand it over.
+export async function rollingTitles(env) {
+  const out = new Set();
+  try {
+    for (const c of await buildDefs(env)) {
+      if (c.rolling) out.add((c.title || "").trim().toLowerCase());
+    }
+  } catch (e) {
+    console.error("rollingTitles failed (cancel guard inactive):", e.message);
+  }
+  return out;
+}
+
 export async function weekdayTitles(env) {
   const out = new Set();
   try {

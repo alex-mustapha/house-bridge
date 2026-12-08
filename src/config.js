@@ -11,6 +11,6 @@ export const recurringProject = (env) => env.RECURRING_PROJECT || "Recurring";
 export const choresTeam = (env) => env.CHORES_TEAM || "CHO";
 
 // The projects that hold do-able chores: recurring-generated plus one-offs.
-// Searched by done / snooze / skip / cancel so ad-hoc work stays actionable.
+// Searched by done / skip / cancel so ad-hoc work stays actionable.
 // Deliberately excludes the Recurring project, which holds templates, not chores.
 export const choreProjects = (env) => [choresProject(env), adhocProject(env)];

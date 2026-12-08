@@ -24,7 +24,7 @@ export const COMMANDS = [
   },
   {
     name: "chores",
-    description: "One-off chore changes (pause, snooze, skip, add, done)",
+    description: "One-off chore changes (pause, skip, add, done)",
     options: [
       {
         type: 1, // SUB_COMMAND
@@ -66,15 +66,6 @@ export const COMMANDS = [
         type: 1,
         name: "help",
         description: "How to use the /chores commands",
-      },
-      {
-        type: 1,
-        name: "snooze",
-        description: "Push a chore's due date out",
-        options: [
-          { type: 3, name: "chore", description: "Which chore", required: true, autocomplete: true },
-          { type: 4, name: "days", description: "Days to push (default 1)", required: false },
-        ],
       },
       {
         type: 1,

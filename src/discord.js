@@ -432,7 +432,9 @@ function fmtDue(ymd) {
 // "✓ <chore>" marks an assigned chore done; "🙋 <chore>" claims an unassigned
 // one (assigns it to whoever picked it). Option values encode action:id:team.
 // Requires the digest to be posted by the bot (not a webhook).
-export function buildDigestMenu(issues, soon = []) {
+//
+// `rollingTitles` keeps rolling chores out of the cancel row — see below.
+export function buildDigestMenu(issues, soon = [], rollingTitles = new Set()) {
   // Three rows, one job each. Claiming used to be split — unassigned work in
   // the "mark done" row, taking over someone else's in its own — which meant
   // picking something up lived in two different places depending on whether
@@ -440,10 +442,6 @@ export function buildDigestMenu(issues, soon = []) {
   const dones = [];
   const takeovers = [];
   const cancels = [];
-  // One-tap "push it a day". Only dated chores: snoozing something undated
-  // would invent a due date rather than move one, which isn't what the button
-  // means. Anything beyond a single day is a manual due-date edit on purpose.
-  const snoozes = [];
 
   // Option values are `action:issueId`. They used to carry the team id as a
   // third part, but it is the same UUID on every option of every row — 36 bytes
@@ -456,15 +454,17 @@ export function buildDigestMenu(issues, soon = []) {
   for (const i of issues) {
     if (i.assignee?.name) {
       dones.push({ label: `✓ ${i.title}`.slice(0, 100), value: `done:${i.id}` });
-      cancels.push({ label: `✖ ${i.title}`.slice(0, 100), value: `cancel:${i.id}` });
+      // Rolling chores are deliberately absent from the cancel row: cancelling
+      // one never moves its clock, so it reappears the next morning on the same
+      // date. Finish it late, or hand it over.
+      if (!rollingTitles?.has?.((i.title || "").trim().toLowerCase())) {
+        cancels.push({ label: `✖ ${i.title}`.slice(0, 100), value: `cancel:${i.id}` });
+      }
       // Options are fixed when the message is posted, so one list serves both
       // people — the handler assigns to whoever actually clicked.
       takeovers.push({ label: `🙋 ${i.title}`.slice(0, 100), value: `claim:${i.id}` });
     } else {
       takeovers.push({ label: `🙋 ${i.title}`.slice(0, 100), value: `claim:${i.id}` });
-    }
-    if (i.dueDate) {
-      snoozes.push({ label: `😴 ${i.title}`.slice(0, 100), value: `snooze:${i.id}` });
     }
   }
 
@@ -496,7 +496,6 @@ export function buildDigestMenu(issues, soon = []) {
   return [
     row("actions-menu", "✅ Mark done…", dones),
     row("claim-menu", "🙋 Claim a chore…", takeovers),
-    row("snooze-menu", "😴 Push to tomorrow…", snoozes),
     row("cancel-menu", "❌ Cancel a chore…", cancels),
   ].filter(Boolean);
 }
@@ -765,7 +764,7 @@ export const digestBytes = (payload) =>
 // whole dropdowns, then trim their options. Losing a dropdown is visible and
 // every action still has a slash command; a 413 is silent. "Mark done" is never
 // dropped.
-const SHED_ORDER = ["snooze-menu", "cancel-menu", "claim-menu"];
+const SHED_ORDER = ["cancel-menu", "claim-menu"];
 
 export function fitDigestPayload(payload, budget = DIGEST_BUDGET_BYTES) {
   const before = digestBytes(payload);

@@ -74,12 +74,31 @@ test("every select caps at 25 options even with far more chores", () => {
   }
 });
 
-test("snooze is offered for dated chores only", () => {
+test("the digest offers no snooze row at all", () => {
+  // Removed by design: do it when you can, and a missed calendar chore is late.
   const rows = buildDigestMenu([mk(TODAY, "Alex", "Dated"), mk(null, "Alex", "Undated")], []);
-  const snooze = rows.map((r) => r.components[0]).find((c) => c.custom_id === "snooze-menu");
-  assert.ok(snooze, "there should be a snooze row");
-  assert.equal(snooze.options.length, 1, "snoozing an undated chore would invent a date");
-  assert.match(snooze.options[0].label, /Dated/);
+  const ids = rows.map((r) => r.components[0].custom_id);
+  assert.ok(!ids.includes("snooze-menu"), "snooze row is back");
+  assert.ok(!JSON.stringify(rows).includes("snooze"), "a snooze option value survived");
+});
+
+test("a rolling chore is not offered for cancellation", () => {
+  // Cancelling one never moves its clock, so it returns the next morning.
+  const rows = buildDigestMenu(
+    [mk(TODAY, "Alex", "Mop"), mk(TODAY, "Alex", "Trash")], [],
+    new Set(["mop"]),
+  );
+  const cancel = rows.map((r) => r.components[0]).find((c) => c.custom_id === "cancel-menu");
+  const labels = cancel.options.map((o) => o.label).join(" ");
+  assert.ok(!labels.includes("Mop"), "rolling chore offered for cancel");
+  assert.ok(labels.includes("Trash"), "calendar chore must stay cancellable");
+});
+
+test("a rolling chore is still offered for done and claim", () => {
+  const rows = buildDigestMenu([mk(TODAY, "Alex", "Mop")], [], new Set(["mop"]));
+  const body = JSON.stringify(rows);
+  assert.match(body, /done:/, "finishing it late is the point");
+  assert.match(body, /claim:/, "handing it over is the other valid move");
 });
 
 test("option values are action:issueId, with no repeated team id", () => {
@@ -90,7 +109,7 @@ test("option values are action:issueId, with no repeated team id", () => {
     for (const o of row.components[0].options) {
       const parts = o.value.split(":");
       assert.equal(parts.length, 2, `${o.value} should be action:issueId`);
-      assert.ok(["done", "cancel", "claim", "snooze"].includes(parts[0]), parts[0]);
+      assert.ok(["done", "cancel", "claim"].includes(parts[0]), parts[0]);
     }
   }
 });
@@ -110,7 +129,6 @@ test("a row with nothing to offer is omitted rather than sent empty", () => {
   const ids = rows.map((r) => r.components[0].custom_id);
   assert.ok(ids.includes("claim-menu"));
   assert.ok(!ids.includes("actions-menu"), "Discord rejects an empty select");
-  assert.ok(!ids.includes("snooze-menu"), "undated, so nothing to push");
 });
 
 test("the embed description stays inside Discord's 4000-char limit", () => {

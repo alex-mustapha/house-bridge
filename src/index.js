@@ -43,7 +43,6 @@ import {
   getTeamId,
   markChoreDone,
   cancelChore,
-  snoozeChore,
   unarchiveIssue,
   markClaimed,
   markSnoozed,
@@ -63,7 +62,7 @@ import {
   fetchChoresForCalendar,
 } from "./linear.js";
 import { windowDaysFor, choreOutcome } from "./window.js";
-import { rotationMemberNames, windowByTitle, weekdayTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, weekdayTitles, rollingTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -168,6 +167,10 @@ async function dayStatus(env, userName) {
   // it. See weekdayTitles() for why this is not derived from dayMode.
   const onDays = await weekdayTitles(env);
   const onDay = (i) => onDays.has((i.title || "").trim().toLowerCase());
+  // Rolling chores get no ✖ button: cancelling one does nothing but churn the
+  // issue, since only a completion moves its clock.
+  const rolling = await rollingTitles(env);
+  const isRolling = (i) => rolling.has((i.title || "").trim().toLowerCase());
   const isOverdue = (i) =>
     !!i.dueDate &&
     choreOutcome({
@@ -208,6 +211,7 @@ async function dayStatus(env, userName) {
       dueDate: i.dueDate,
       overdue: isOverdue(i),
       onDay: onDay(i),
+      rolling: isRolling(i),
       steps: steps(i.description),
     }));
     // What they finished today (Eastern completion date), most recent first.
@@ -773,18 +777,7 @@ async function handleRequest(request, env, ctx) {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
       const match = url.searchParams.get("match");
       if (!match) return new Response("missing ?match=<text>\n", { status: 400 });
-      const { ok, message } = await cancelChore(env, match);
-      return new Response(message + "\n", { status: ok ? 200 : 404 });
-    }
-    if (url.pathname === "/snooze") {
-      // Powers the widget's snooze button, and nothing more involved: one day,
-      // anchored to today so an overdue chore lands on tomorrow rather than on
-      // another past date. Anything further out is a manual due-date edit in
-      // Linear, deliberately.
-      if (!authed(url, env)) return new Response("Not found", { status: 404 });
-      const match = url.searchParams.get("match");
-      if (!match) return new Response("missing ?match=<text>\n", { status: 400 });
-      const { ok, message } = await snoozeChore(env, match, localDate(new Date()).ymd);
+      const { ok, message } = await cancelChore(env, match, await rollingTitles(env));
       return new Response(message + "\n", { status: ok ? 200 : 404 });
     }
     if (url.pathname === "/status") {
@@ -1037,8 +1030,9 @@ export async function handleEvent(payload, env) {
 
   // A due date changed by hand — in Linear, or by anything other than the
   // generator — is a deliberate reschedule. Tag it so the reconcile pass
-  // doesn't mistake it for a stale copy and archive it overnight. Our own
-  // /chores snooze tags it too; this is idempotent.
+  // doesn't mistake it for a stale copy and archive it overnight. This is the
+  // ONLY route to the tag now that snooze is gone, and the reason the tag
+  // survived the removal: dragging a date in Linear is still a thing people do.
   if (action === "update" && payload.updatedFrom && "dueDate" in payload.updatedFrom) {
     const proj = data?.project?.name;
     if (proj && choreProjects(env).includes(proj) && data?.id) {
@@ -1332,7 +1326,7 @@ async function buildDigestPayload(env) {
   const actionable = all.filter(
     (i) => !i.dueDate || i.dueDate <= today || !i.assignee?.name,
   );
-  const components = buildDigestMenu(actionable, []);
+  const components = buildDigestMenu(actionable, [], await rollingTitles(env));
 
   // Discord refuses an oversized message outright (413 / code 40005), so on a
   // busy day the digest has to give something up. It sheds CONTENT, in order of

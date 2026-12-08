@@ -12,7 +12,6 @@ import {
   findActiveByTitle,
   pickBestMatch,
   archiveIssue,
-  updateIssueDueDate,
   createIssue,
   getProjectId,
   getTodoStateId,
@@ -31,13 +30,12 @@ import {
   unassignIssue,
   fetchIssueBrief,
   markClaimed,
-  snoozeIssue,
   fetchRecentCompletedAssigned,
   fetchChoreHistory,
   fetchRecentCompleted,
 } from "./linear.js";
 import { adhocProject, choreProjects, choresProject, choresTeam, recurringProject } from "./config.js";
-import { localDate, annotateTemplates, withTemplateLink, runWeek, createCatchups, rebalanceWindow, reshuffleWindow, coverUserPause } from "./recurring.js";
+import { localDate, annotateTemplates, withTemplateLink, runWeek, createCatchups, rebalanceWindow, reshuffleWindow, coverUserPause, rollingTitles } from "./recurring.js";
 import { addPause, clearPauses, getActivePauses, getPauseHistory } from "./pauses.js";
 import { setWeight, clearWeight, listWeights } from "./weights.js";
 import { recordLeisure } from "./leisure.js";
@@ -149,7 +147,7 @@ async function resolveCaller(env, interaction) {
 async function handleComponent(interaction, env, ctx) {
   const cid = interaction.data?.custom_id || "";
 
-  if (["actions-menu", "done-menu", "cancel-menu", "claim-menu", "snooze-menu"].includes(cid)) {
+  if (["actions-menu", "done-menu", "cancel-menu", "claim-menu"].includes(cid)) {
     // Acknowledge FIRST. Everything below is Linear round-trips — a single
     // claim costs about seven (resolve caller, read the issue, assign, tag it
     // claimed, look up names to announce) — and Discord gives an interaction
@@ -312,7 +310,7 @@ async function choreAutocomplete(interaction, env) {
     // claim grabs work nobody owns yet -> only suggest unassigned chores, which
     // keeps the list short (assigned recurring chores are hidden).
     const pool = sub.name === "claim" ? active.filter((i) => !i.assignee?.name) : active;
-    // snooze / skip / done / cancel / claim -> active chores in House Chores + Ad Hoc
+    // skip / done / cancel / claim -> active chores in House Chores + Ad Hoc
     return acChoices(pool.map((i) => i.title).filter(match));
   }
   return acChoices([]);
@@ -502,10 +500,10 @@ function addDays(ymd, n) {
 }
 
 // The projects that hold do-able chores (recurring-generated + ad-hoc), searched
-// by done/snooze/skip so ad-hoc chores stay actionable.
+// by done/skip so ad-hoc chores stay actionable.
 
 // /chores — the one-off control surface for scheduling changes (vacation holds,
-// snooze, skip, add, done). Templates remain the source for permanent chores.
+// skip, add, done). Templates remain the source for permanent chores.
 async function choreCommand(interaction, env, ctx) {
   const sub = (interaction.data.options || [])[0];
   const o = {};
@@ -767,26 +765,6 @@ async function choreCommand(interaction, env, ctx) {
     // The day-to-day mutations below all do 2-5 sequential Linear round-trips.
     // Run inline they raced Discord's 3s reply window; each is deferred so the
     // ack is instant and the Linear work finishes in the background.
-    case "snooze": {
-      return deferAndRun(interaction, ctx, async () => {
-        const issue = await pickChore(env, o.chore);
-        if (!issue) return `No active chore matching "${o.chore}".`;
-        const days = Math.max(1, Math.min(60, parseInt(o.days, 10) || 1));
-        // Shared with the digest row and the widget button, so all three agree
-        // on what "a day later" means — notably that an overdue chore moves
-        // to tomorrow rather than to a date still in the past.
-        const r = await snoozeIssue(env, issue.id, {
-          dueDate: issue.dueDate,
-          today: localDate(new Date()).ymd,
-          days,
-        });
-        if (!r.ok) return "Couldn't update the due date.";
-        return (
-          `😴 Snoozed **${issue.title}** → due ${r.to}.` +
-          (r.marked ? "" : "\n⚠️ Couldn't tag it as snoozed — it may be tidied up by tomorrow's sync.")
-        );
-      });
-    }
     case "skip": {
       return deferAndRun(interaction, ctx, async () => {
         const issue = await pickChore(env, o.chore);
@@ -858,7 +836,7 @@ async function choreCommand(interaction, env, ctx) {
     case "cancel": {
       // Distinct from `done`: clears the chore without recording work.
       return deferAndRun(interaction, ctx, async () => {
-        const r = await cancelChore(env, o.chore);
+        const r = await cancelChore(env, o.chore, await rollingTitles(env));
         return r.ok ? `✖️ ${r.message} — not counted as done.` : r.message;
       });
     }
@@ -1084,7 +1062,6 @@ function choreHelp(recurringUrl) {
     "• `/chores done chore:<name>` — mark a chore done.",
     "• `/chores claim chore:<name> [assignee:]` — take ownership (default: you).",
     "• `/chores unclaim chore:<name>` — drop it back to unassigned.",
-    "• `/chores snooze chore:<name> [days:N]` — push the due date out (default 1).",
     "• `/chores skip chore:<name>` — skip the current copy; it returns next cycle.",
     "• `/chores add title:<…> [due:] [assignee:]` — add a one-off chore (→ Ad Hoc).",
     "",
@@ -1305,7 +1282,9 @@ async function runMenuAction(interaction, env, ctx, cid) {
     const tookOver = [];
     const didDone = [];
     const didCancel = [];
-    const didSnooze = [];
+    // Rolling chores cannot be cancelled; read the current set rather than
+    // trusting what the posted message offers.
+    const rollingNow = await rollingTitles(env);
     // Option labels carry the chore title (minus its ✓/✖/🙋 marker), so the
     // confirmation can name chores without another Linear lookup.
     const titleOf = (value) => {
@@ -1328,23 +1307,13 @@ async function runMenuAction(interaction, env, ctx, cid) {
             didDone.push(titleOf(v));
           }
         } else if (action === "cancel") {
+          // A digest posted before a template became rolling still carries its
+          // ✖ option. Re-check here rather than trusting the message.
+          if (rollingNow.has((titleOf(v) || "").trim().toLowerCase())) continue;
           const stateId = teamId ? await getCanceledStateId(env, teamId) : null;
           if (stateId && id && (await setIssueState(env, id, stateId))?.success) {
             resolvedIds.add(id);
             didCancel.push(titleOf(v));
-          }
-        } else if (action === "snooze" && id) {
-          // Pushed a day, so it's off today's board — same consequence as being
-          // resolved, hence the same id set, which prunes it from every row.
-          const brief = await fetchIssueBrief(env, id);
-          const r = await snoozeIssue(env, id, {
-            dueDate: brief?.dueDate,
-            today: localDate(new Date()).ymd,
-            days: 1,
-          });
-          if (r.ok) {
-            resolvedIds.add(id);
-            didSnooze.push(titleOf(v));
           }
         } else if (action === "claim" && clicker && id) {
           // Read the current owner first: the mutation only reports the new
@@ -1377,12 +1346,11 @@ async function runMenuAction(interaction, env, ctx, cid) {
     // One log line instead. Request logs are retained ([observability] in
     // wrangler.toml), so this is what makes "I clicked it and nothing happened"
     // answerable without reconstructing it from D1.
-    if (didDone.length || didCancel.length || didSnooze.length || tookOver.length) {
+    if (didDone.length || didCancel.length || tookOver.length) {
       console.log("digest menu action", {
         by: clicker || "unresolved",
         done: didDone,
         cancelled: didCancel,
-        snoozed: didSnooze,
         tookOver: tookOver.map((t) => t.title),
       });
     }
@@ -1413,7 +1381,7 @@ async function runMenuAction(interaction, env, ctx, cid) {
           .map((c) => {
             if (
               c.type === 3 &&
-              ["actions-menu", "done-menu", "cancel-menu", "claim-menu", "snooze-menu"].includes(
+              ["actions-menu", "done-menu", "cancel-menu", "claim-menu"].includes(
                 c.custom_id,
               )
             ) {
