@@ -248,19 +248,23 @@ export function buildDigestMessage(
     const parts = [
       outstanding ? `**${name}** — ${outstanding} chore${outstanding === 1 ? "" : "s"}` : `**${name}**`,
     ];
-    // ONE list, most urgent first, each line carrying how long you have or how
-    // long it has been sitting.
+    // THREE headed sections, not one flat list: past due, today, upcoming.
     //
-    // This replaces a "Past due" / "Today" split, and then a spell of bare
-    // dates ordered oldest-first. The dates went because they made the reader
-    // do the subtraction every morning; oldest-first went with them, because
-    // once the line shows a countdown the column has to be sorted by that
-    // countdown or it reads as unsorted. window.js urgencyKey is the ordering,
-    // and it is the same quantity the line prints.
+    // A flat list was tried and it is harder to read — nothing tells you where
+    // the work you have already failed to do stops and today's begins, so the
+    // whole block has to be scanned to find out whether anything is actually
+    // wrong. The headings answer that before you read a single title.
     //
-    // `overdue` and `todayish` are still bucketed separately because the embed
-    // colour reads them.
-    const now = [...overdue, ...todayish].sort((a, b) => {
+    // The split is the window, not the due date: PAST DUE is the chores whose
+    // completion window has CLOSED, and TODAY is everything still inside its
+    // window — which includes chores dated days ago, because that is what a
+    // window means. Those are the same two buckets the embed colour reads, so
+    // the colour and the headings can never disagree.
+    //
+    // Urgency order (window.js urgencyKey) still applies WITHIN each section:
+    // the phrase on each line is a countdown, and a countdown column has to
+    // run in order or it reads as unsorted.
+    const byUrgency = (a, b) => {
       const d = urgencyKey({ dueDate: a.dueDate, today, windowDays: windowOf(a) }) -
         urgencyKey({ dueDate: b.dueDate, today, windowDays: windowOf(b) });
       // Two chores with identical urgency fall back to the date and then the
@@ -269,14 +273,18 @@ export function buildDigestMessage(
       if (d) return d;
       return (a.dueDate || "").localeCompare(b.dueDate || "") ||
         (a.title || "").localeCompare(b.title || "");
-    });
-    if (now.length) {
-      parts.push(
-        ...now.map((i) => {
-          const when = i.dueDate ? ` — ${dateOf(i)}` : "";
-          return `• [${i.title}](${i.url})${when}${mk(i)}`;
-        }),
-      );
+    };
+    const line = (i) => {
+      const when = i.dueDate ? ` — ${dateOf(i)}` : "";
+      return `• [${i.title}](${i.url})${when}${mk(i)}`;
+    };
+    // A heading for an empty bucket would be worse than no heading: "Past due"
+    // with nothing under it reads for a second as though something is wrong.
+    if (overdue.length) {
+      parts.push("⏰ *Past due*", ...[...overdue].sort(byUrgency).map(line));
+    }
+    if (todayish.length) {
+      parts.push("📅 *Today*", ...[...todayish].sort(byUrgency).map(line));
     }
     if (includeUpcoming && week.length) {
       // Routine weekly chores are filtered out upstream, so what lands here is

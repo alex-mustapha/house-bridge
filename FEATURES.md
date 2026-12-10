@@ -291,20 +291,27 @@ only your own. Ownership is matched by Linear **user id**, not name.
 
 - The daily cron posts the chore digest to the due channel as **one block per
   person**, each with up to three parts:
-  - **Outstanding** — one list, **most urgent first**. Each line says **how long you
-    have or how long it has been sitting** — `today`, `2 days left`,
-    `4 days late` — rather than the date it landed on. `left` is the days
-    remaining in the chore's completion window, so it is the figure that
-    decides whether to do it now; `late` appears only once that window has
+  - **⏰ Past due** — chores whose **completion window has closed**.
+  - **📅 Today** — everything still inside its window, which includes
+    chores dated days ago: that is what a window means. Undated work sits here
+    too.
+    > The split is the window, not the due date — the same two buckets that
+    > pick the embed's bar colour, so the colour and the headings cannot
+    > disagree. An empty bucket gets no heading, since "Past due" with nothing
+    > under it reads for a second as though something is wrong.
+  - In both, each line says **how long you have or how long it has been
+    sitting** — `today`, `2 days left`, `4 days late` — rather than the date it
+    landed on. `left` is the days remaining in the window, so it is the figure
+    that decides whether to do it now; `late` appears only once the window has
     closed, and counts from the **due date**, because that is the date written
     on the chore. A chore whose template names weekdays also carries the
     weekday (`Tue · 3 days left`), since there the day is the requirement.
     One phrasing, from `window.js` — the widget prints the same words.
-    The order is that same number: missed chores first, most overdue at the
-    top, then everything still inside its window with the least slack leading,
-    then undated. So a chore due today with no window sits **above** one due
-    today with a week of window, and the column reads top-to-bottom. Ties fall
-    back to date then title, so two runs render identically.
+  - **Order inside each section is that same number**: most overdue at the top
+    of Past due, least slack at the top of Today, undated last. So a chore due
+    today with no window sits **above** one due today with a week of window,
+    and the column reads top-to-bottom. Ties fall back to date then title, so
+    two runs render identically.
   - **🔜 Upcoming** — what's coming for them, dated, to the **end of the
     current calendar week** (Mon–Sun). Monday shows Mon–Sun, Friday shows
     Fri–Sun, Sunday shows only Sunday. A rolling 7-day window put next
@@ -342,9 +349,8 @@ only your own. Ownership is matched by Linear **user id**, not name.
   to also hide every-other-week chores. Today and past due are never filtered.
   > This threshold is deliberately **separate** from the on-miss cadence rule,
   > so quieting the preview doesn't change what the sweep archives.
-- **Past-due work leads the list** rather than sitting in its own section:
-  missed chores sort to the top, most overdue first, each showing how many days
-  late it is and who owns it. Chores are allowed to slip — the point is that
+- **⏰ Past due** is its own section at the top, most overdue first, each line
+  showing how many days late the chore is and who owns it. Chores are allowed to slip — the point is that
   slipping stays *visible daily*, instead of being noticed only when the sweep
   makes it vanish. @-mention counts include past-due work, so a day with
   nothing new still pings whoever's carrying something.

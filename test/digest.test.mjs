@@ -419,7 +419,60 @@ test("a chore inside its window counts down, one past it counts up", () => {
   }).embeds[0].description;
   assert.match(d, /\[Old\]\([^)]*\) — 8 days late/);
   assert.match(d, /\[Windowed\]\([^)]*\) — 3 days left/);
-  assert.ok(!/Past due/.test(d), "still one list, not a past-due heading");
+  // And the two land under different headings: the window, not the due date,
+  // is what separates "you have missed this" from "you can still do this".
+  assert.ok(d.indexOf("Past due") < d.indexOf("Old"), "the missed one is under Past due");
+  assert.ok(d.indexOf("Today") < d.indexOf("Windowed"), "the in-window one is under Today");
+  assert.ok(d.indexOf("Old") < d.indexOf("Today"), "and Past due comes first");
+});
+
+test("the headings are the same split the embed colour reads", () => {
+  // Past due / Today is overdue / todayish, which is also what picks the bar
+  // colour. If the two ever came apart the digest could show a red bar with
+  // nothing under Past due.
+  const inside = buildDigestMessage([mk("2026-10-14", "Alex", "W")], {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["W", 5]]),
+  }).embeds[0];
+  assert.ok(!/Past due/.test(inside.description), "in-window chore must not head a Past due list");
+  const outside = buildDigestMessage([mk("2026-10-01", "Alex", "W")], {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["W", 5]]),
+  }).embeds[0];
+  assert.match(outside.description, /Past due/);
+  assert.notEqual(inside.color, outside.color);
+});
+
+test("an empty bucket gets no heading", () => {
+  // "Past due" with nothing under it reads for a second as though something
+  // is wrong.
+  const d = buildDigestMessage([mk(TODAY, "Alex", "Trash")], {}, TODAY, [], [], null, {}).embeds[0]
+    .description;
+  assert.ok(!/Past due/.test(d), "nothing is past due");
+  assert.match(d, /Today/);
+});
+
+test("an undated chore sits under Today, not under Past due", () => {
+  // It has no date to be past, and leaving it headingless would put it in
+  // whichever section happened to render last.
+  const d = buildDigestMessage(
+    [mk(null, "Alex", "Undated"), mk("2026-10-01", "Alex", "Missed")], {}, TODAY, [], [], null, {},
+  ).embeds[0].description;
+  assert.ok(d.indexOf("Today") < d.indexOf("Undated"));
+});
+
+test("urgency order still runs inside each section", () => {
+  const issues = [
+    mk("2026-10-14", "Alex", "LessLate"),
+    mk("2026-10-01", "Alex", "MoreLate"),
+    mk(TODAY, "Alex", "Roomy"),
+    mk(TODAY, "Alex", "Tight"),
+  ];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["Roomy", 7]]),
+  }).embeds[0].description;
+  const at = (t) => d.indexOf(t);
+  assert.ok(at("MoreLate") < at("LessLate"), "most overdue leads Past due");
+  assert.ok(at("Tight") < at("Roomy"), "least slack leads Today");
+  assert.ok(at("LessLate") < at("Tight"), "and the sections do not interleave");
 });
 
 test("a chore due today says so rather than counting anything", () => {
