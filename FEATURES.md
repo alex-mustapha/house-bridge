@@ -291,10 +291,15 @@ only your own. Ownership is matched by Linear **user id**, not name.
 
 - The daily cron posts the chore digest to the due channel as **one block per
   person**, each with up to three parts:
-  - **⏰ Past due** — oldest first, with days late, counted from the **end of
-    the chore's window**, not from its due date.
-  - **📅 Today** — what's due now, plus anything inside its completion window,
-    marked `⏳` with the days remaining.
+  - **Outstanding** — one list, oldest first. Each line says **how long you
+    have or how long it has been sitting** — `today`, `2 days left`,
+    `4 days late` — rather than the date it landed on. `left` is the days
+    remaining in the chore's completion window, so it is the figure that
+    decides whether to do it now; `late` appears only once that window has
+    closed, and counts from the **due date**, because that is the date written
+    on the chore. A chore whose template names weekdays also carries the
+    weekday (`Tue · 3 days left`), since there the day is the requirement.
+    One phrasing, from `window.js` — the widget prints the same words.
   - **🔜 Upcoming** — what's coming for them, dated, to the **end of the
     current calendar week** (Mon–Sun). Monday shows Mon–Sun, Friday shows
     Fri–Sun, Sunday shows only Sunday. A rolling 7-day window put next

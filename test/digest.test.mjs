@@ -332,10 +332,13 @@ test("resolved work never leaks into the action dropdowns", () => {
 // test/window.test.mjs; these tests cover what the digest says.
 const windowMap = (pairs) => new Map(pairs.map(([t, n]) => [t.toLowerCase(), n]));
 
-test("every chore carries the date it landed", () => {
+test("every chore carries how long it has been sitting, not its date", () => {
+  // Kristal, 2026-12-10: she reads "4 days late" and knows what to do with it;
+  // "Oct 13" made her work out the subtraction every morning.
   const d = buildDigestMessage([mk("2026-10-13", "Alex", "Mop")], {}, TODAY, [], [], null, {}).embeds[0]
     .description;
-  assert.match(d, /• \[Mop\]\([^)]*\) — Oct 13/);
+  assert.match(d, /• \[Mop\]\([^)]*\) — 4 days late/);
+  assert.ok(!/Oct 13/.test(d), "and the date itself is gone from the line");
 });
 
 test("chores are ordered oldest first, whatever their windows", () => {
@@ -354,19 +357,38 @@ test("chores are ordered oldest first, whatever their windows", () => {
   assert.ok(at("Middle") < at("Newest"), "then the rest in date order");
 });
 
-test("no lateness or countdown text appears anywhere", () => {
+test("a chore inside its window counts down, one past it counts up", () => {
+  // The two phrases mean different things and both are true. "Left" is
+  // windowLeft -- the days before this is scored a miss. "Late" is days past
+  // the due date, once the window has closed.
   const issues = [
-    mk("2026-10-09", "Alex", "Old"), // 6 days past
-    mk("2026-10-15", "Alex", "Today"),
-    mk("2026-10-14", "Alex", "Windowed"),
+    mk("2026-10-09", "Alex", "Old"), // 8 days past, no window
+    mk("2026-10-14", "Alex", "Windowed"), // window closes Oct 19
   ];
   const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
     windowByTitle: windowMap([["Windowed", 5]]),
   }).embeds[0].description;
-  assert.ok(!/days? late/.test(d), "no lateness count");
-  assert.ok(!/days? left/.test(d), "no countdown");
-  assert.ok(!/Past due/.test(d), "no past-due heading");
-  assert.ok(!/⏳/.test(d), "no window glyph");
+  assert.match(d, /\[Old\]\([^)]*\) — 8 days late/);
+  assert.match(d, /\[Windowed\]\([^)]*\) — 3 days left/);
+  assert.ok(!/Past due/.test(d), "still one list, not a past-due heading");
+});
+
+test("a chore due today says so rather than counting anything", () => {
+  const d = buildDigestMessage([mk(TODAY, "Alex", "Trash")], {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["Trash", 3]]),
+  }).embeds[0].description;
+  assert.match(d, /\[Trash\]\([^)]*\) — today/);
+  assert.ok(!/days? left/.test(d), "'3 days left' on the day it lands reads as slack");
+});
+
+test("one day is singular in both directions", () => {
+  const late = buildDigestMessage([mk("2026-10-16", "Alex", "Mop")], {}, TODAY, [], [], null, {})
+    .embeds[0].description;
+  assert.match(late, /— 1 day late/);
+  const left = buildDigestMessage([mk("2026-10-16", "Alex", "Mop")], {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["Mop", 1]]),
+  }).embeds[0].description;
+  assert.match(left, /— 1 day left/);
 });
 
 test("the person's heading carries the outstanding count", () => {
@@ -391,14 +413,13 @@ test("an undated chore sorts last, not first", () => {
   assert.ok(!/—/.test(line), "and carries no date separator");
 });
 
-test("the date is Eastern, not shifted by UTC parsing", () => {
-  // A bare YYYY-MM-DD parsed through Date is UTC midnight, which formats back
-  // to the previous day for most of an Eastern evening. The date must read as
-  // the day it says.
-  const d = buildDigestMessage([mk("2026-01-01", "Alex", "New Year")], {}, TODAY, [], [], null, {}).embeds[0]
-    .description;
-  assert.match(d, /New Year\]\([^)]*\) — Jan 1/);
-  assert.ok(!/Dec 31/.test(d));
+test("the day count does not drift across a DST change", () => {
+  // Nov 1 2026 is the fall-back date, so Oct 31 -> Nov 2 spans a 25-hour day.
+  // Counting in hours would make that 2.04 days and floor or round it wrong;
+  // the count comes from ymd parts via daysBetweenYmd instead.
+  const d = buildDigestMessage([mk("2026-10-31", "Alex", "Mop")], {}, "2026-11-02", [], [], null, {})
+    .embeds[0].description;
+  assert.match(d, /— 2 days late/);
 });
 
 test("a window still drives the embed colour even though it is not rendered", () => {
@@ -524,17 +545,20 @@ test("a weekday-scheduled chore shows its weekday in the digest", () => {
     { weekdayTitles: new Set(["prep for cooper"]) },
   );
   const body = JSON.stringify(m);
-  assert.match(body, /Tue Oct 13/, "Oct 13 2026 is a Tuesday");
-  assert.match(body, /Fri Oct 16/, "Oct 16 2026 is a Friday");
+  // The weekday stays because on these the day IS the requirement; the
+  // countdown is what tells the two queued copies apart from each other.
+  assert.match(body, /Tue · 4 days late/, "Oct 13 2026 is a Tuesday");
+  assert.match(body, /Fri · 1 day late/, "Oct 16 2026 is a Friday");
 });
 
-test("a chore not tied to a weekday keeps the bare date", () => {
+test("a chore not tied to a weekday gets the phrase with no weekday", () => {
   const m = buildDigestMessage(
     [mk("2026-10-13", "Alex", "Mop")], {}, TODAY, [], [], null,
     { weekdayTitles: new Set(["prep for cooper"]) },
   );
-  assert.match(JSON.stringify(m), /Oct 13/);
-  assert.ok(!/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) Oct 13/.test(JSON.stringify(m)));
+  const body = JSON.stringify(m);
+  assert.match(body, /Mop\]\([^)]*\) — 4 days late/);
+  assert.ok(!/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) ·/.test(body), "no weekday on a monthly chore");
 });
 
 test("no weekday map at all still renders dates", () => {
@@ -542,7 +566,7 @@ test("no weekday map at all still renders dates", () => {
   // degrades to "due date is the deadline" and this must degrade the same way
   // rather than throwing inside the daily digest.
   const m = buildDigestMessage([mk("2026-10-13", "Alex", "Prep for Cooper")], {}, TODAY, [], [], null, {});
-  assert.match(JSON.stringify(m), /Oct 13/);
+  assert.match(JSON.stringify(m), /4 days late/);
 });
 
 test("the weekday is right on a DST change day", () => {
@@ -553,5 +577,5 @@ test("the weekday is right on a DST change day", () => {
     [mk("2026-11-01", "Alex", "Prep for Cooper")], {}, "2026-11-02", [], [], null,
     { weekdayTitles: new Set(["prep for cooper"]) },
   );
-  assert.match(JSON.stringify(m), /Sun Nov 1/, "Nov 1 2026 is a Sunday, and a DST change day");
+  assert.match(JSON.stringify(m), /Sun · 1 day late/, "Nov 1 2026 is a Sunday, and a DST change day");
 });

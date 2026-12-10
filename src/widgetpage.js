@@ -192,25 +192,35 @@ export function renderWidgetPage(user, status) {
     const MO = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     return WD[new Date(Date.UTC(y,m-1,d)).getUTCDay()] + " " + MO[m-1] + " " + d;
   }
-  // Same shape as the Discord digest ("Dec 7"), no weekday: this sits under a
-  // chore title on a narrow screen, where the day name is just width.
-  function fmtShort(ymd) {
+  // Weekday alone. Parsed at UTC noon so no DST shift can move the day name.
+  function fmtWd(ymd) {
     if (!ymd) return "";
-    const [, m, d] = ymd.split("-").map(Number);
-    const MO = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-    return m ? MO[m-1] + " " + d : "";
+    const [y,m,d] = ymd.split("-").map(Number);
+    const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    return WD[new Date(Date.UTC(y,m-1,d,12)).getUTCDay()];
   }
-  // A chore's date line. ⚠️ means the window has CLOSED — not merely that
-  // the due date has passed, which for anything with a window is normal and
-  // not worth a glyph. The server decides this (src/window.js); the page only
-  // draws it, so the widget cannot drift from the digest and the recap.
-  // onDay means the template names a weekday (Sun/Tue/Fri), so the day IS
-  // the requirement and gets printed: three Prep for Coopers in the queue read
-  // as Tue / Fri / Sun instead of three bare dates. A monthly or rolling chore
-  // keeps the short form — a weekday there would imply a day that does not
-  // matter. The server decides which is which (recurring.js weekdayTitles).
+  // A chore's timing line. It reads as how long you have or how long it has
+  // been sitting ("today", "2 days left", "4 days late"), not as the date it
+  // landed on — the date made you do the subtraction yourself. The server
+  // builds the phrase (window.js relativeDue) so this page and the digest
+  // cannot drift, and so this file gains one property read instead of a date
+  // calculation.
+  //
+  // WARNING means the window has CLOSED, not merely that the due date has
+  // passed, which for anything with a window is normal. It is now belt and
+  // braces with the words themselves, which is fine: "late" is the fact and
+  // the glyph is what you catch at a glance.
+  //
+  // onDay means the template names a weekday, so the day IS the requirement
+  // and is printed alongside: three Prep for Coopers read as Tue / Fri / Sun
+  // rather than three countdowns you cannot tell apart. A monthly or rolling
+  // chore gets the phrase alone — a weekday there would imply a day that does
+  // not matter. The server decides which is which (recurring.js weekdayTitles).
   function when(t, extra) {
-    const label = t.onDay ? fmtDue(t.dueDate) : fmtShort(t.dueDate);
+    const rel = t.rel || "";
+    const wd = t.onDay ? fmtWd(t.dueDate) : "";
+    const label = wd && rel ? wd + " · " + rel : (rel || wd);
+    if (!label) return "";
     return '<span class="' + (extra || '') + 'when' + (t.overdue ? ' over' : '') + '">' +
       (t.overdue ? "⚠️ " : "") + esc(label) + '</span>';
   }
@@ -328,7 +338,7 @@ export function renderWidgetPage(user, status) {
           '<ul class="sublist">' + unassigned.map((t) =>
             '<li><a class="open" href="' + esc(t.url || LINEAR_URL) + '">' +
             '<span class="dot"></span><span class="t">' + esc(t.title) + '</span>' +
-            '<span class="chev">' + esc(fmtDue(t.dueDate)) + '</span></a>' +
+            '<span class="chev">' + esc(t.rel || fmtDue(t.dueDate)) + '</span></a>' +
             grab(t) + '</li>'
           ).join("") + '</ul>';
       }

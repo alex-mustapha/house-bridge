@@ -16,6 +16,8 @@ import {
   windowCloses,
   daysLate,
   windowLeft,
+  relativeDue,
+  relLabel,
   choreOutcome,
   STATUS_OF_KIND,
 } from "../src/window.js";
@@ -192,4 +194,86 @@ test("STATUS_OF_KIND covers every kind choreOutcome can return", () => {
   }
   assert.equal(Object.keys(STATUS_OF_KIND).length, kinds.length, "and nothing else");
   assert.ok(!NL.includes("x"), "sanity");
+});
+
+// --- the phrase a person reads ----------------------------------------------
+// Kristal, 2026-12-10: "Liked it better when it said X days left or X days
+// late instead of the date it is/was due." Both surfaces print relLabel, so
+// what this file pins is what the household actually sees.
+
+test("inside the window it counts down, past it counts up", () => {
+  // Due Dec 1 with a 3-day window: the window closes Dec 4.
+  const left = relativeDue({ dueDate: "2026-12-01", today: "2026-12-03", windowDays: 3 });
+  assert.deepEqual(left, { kind: "left", n: 2 }, "Dec 3 and Dec 4 remain");
+  const late = relativeDue({ dueDate: "2026-12-01", today: "2026-12-06", windowDays: 3 });
+  assert.deepEqual(late, { kind: "late", n: 5 }, "late counts from the DUE DATE, not the close");
+});
+
+test("the due date decides HOW late, the window decides WHETHER", () => {
+  // The same chore on the same day is either fine or late depending only on
+  // its window -- but once it is late, the count is the same plain subtraction
+  // from the due date either way. A count from the close would read "1 day
+  // late" on a chore whose date says Dec 1 while today is Dec 6, which is the
+  // kind of arithmetic nobody can follow.
+  const d = { dueDate: "2026-12-01", today: "2026-12-06" };
+  assert.deepEqual(relativeDue({ ...d, windowDays: 0 }), { kind: "late", n: 5 });
+  assert.deepEqual(relativeDue({ ...d, windowDays: 3 }), { kind: "late", n: 5 });
+  assert.equal(relativeDue({ ...d, windowDays: 10 }).kind, "left", "still inside a long window");
+});
+
+test("the day it lands says today, however long the window is", () => {
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-08", today: "2026-12-08", windowDays: 5 }), {
+    kind: "today", n: 0,
+  });
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-08", today: "2026-12-08", windowDays: 0 }), {
+    kind: "today", n: 0,
+  });
+});
+
+test("the last day of a window is one day left, not zero", () => {
+  // windowLeft counts inclusively, so the final day must never render as
+  // "0 days left" -- there is still today.
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-01", today: "2026-12-04", windowDays: 3 }), {
+    kind: "left", n: 1,
+  });
+});
+
+test("a day past a zero window is one day late, never zero", () => {
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-07", today: "2026-12-08", windowDays: 0 }), {
+    kind: "late", n: 1,
+  });
+});
+
+test("a chore not due yet is soon, not left", () => {
+  // "3 days left" on something that has not landed would read as slack it does
+  // not have; the window has not even opened.
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-11", today: "2026-12-08" }), { kind: "soon", n: 3 });
+  assert.deepEqual(relativeDue({ dueDate: "2026-12-09", today: "2026-12-08" }), { kind: "soon", n: 1 });
+});
+
+test("no date means no phrase at all", () => {
+  assert.equal(relativeDue({ dueDate: null, today: "2026-12-08" }), null);
+  assert.equal(relativeDue({ dueDate: "2026-12-08", today: null }), null);
+  assert.equal(relLabel(null), "", "and an absent phrase renders as nothing, not 'undefined'");
+});
+
+test("one day is singular, everything else plural", () => {
+  assert.equal(relLabel({ kind: "late", n: 1 }), "1 day late");
+  assert.equal(relLabel({ kind: "late", n: 2 }), "2 days late");
+  assert.equal(relLabel({ kind: "left", n: 1 }), "1 day left");
+  assert.equal(relLabel({ kind: "left", n: 4 }), "4 days left");
+  assert.equal(relLabel({ kind: "soon", n: 1 }), "tomorrow", "'in 1 day' is not how anyone speaks");
+  assert.equal(relLabel({ kind: "soon", n: 2 }), "in 2 days");
+  assert.equal(relLabel({ kind: "today", n: 0 }), "today");
+});
+
+test("the count survives both DST changes", () => {
+  // Nov 1 2026 falls back (a 25-hour day) and Mar 8 2026 springs forward (23).
+  // Counting in elapsed hours would round either one to the wrong day.
+  assert.equal(relativeDue({ dueDate: "2026-10-31", today: "2026-11-02" }).n, 2);
+  assert.equal(relativeDue({ dueDate: "2026-03-07", today: "2026-03-09" }).n, 2);
+});
+
+test("an unknown kind renders as nothing rather than throwing", () => {
+  assert.equal(relLabel({ kind: "wat", n: 3 }), "");
 });

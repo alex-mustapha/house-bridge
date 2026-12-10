@@ -3,7 +3,7 @@
 
 import { markPrefix } from "./marks.js";
 import { STREAK_FOOTNOTE } from "./streak.js";
-import { windowDaysFor, windowLeft, dowOfYmd } from "./window.js";
+import { windowDaysFor, windowLeft, dowOfYmd, relativeDue, relLabel } from "./window.js";
 
 const COLORS = {
   created: 0x2ecc71, // green
@@ -150,24 +150,30 @@ export function buildDigestMessage(
     const [, m, d] = (ymd || "").split("-").map(Number);
     return m ? `${MONTHS[m - 1]} ${d}` : "";
   };
-  // A chore whose template names weekdays gets its weekday printed: with three
-  // Prep for Coopers queued, "Tue Dec 8" and "Fri Dec 11" are telling apart
-  // where two bare dates are not. Monthly and rolling chores keep the bare date
-  // — see recurring.js weekdayTitles for why this is not keyed on dayMode.
+  // Each outstanding chore reads as how long you have, or how long it has been
+  // sitting — "2 days left", "4 days late" — rather than the date it landed
+  // on. See window.js relativeDue for why "left" is a real number and "late"
+  // counts from the due date.
+  //
+  // A chore whose template names weekdays ALSO gets its weekday, because there
+  // the day is the requirement: three queued Prep for Coopers read as
+  // "Tue · 3 days left" / "Fri · today" instead of two identical countdowns.
+  // Monthly and rolling chores get the phrase alone — a weekday there would
+  // imply a day that does not matter. See recurring.js weekdayTitles for why
+  // this is not keyed on dayMode.
   //
   // The day name comes from window.js's dowOfYmd rather than a local Date
-  // round-trip, which is the same reason fmtDate is built from the ymd parts:
-  // a bare YYYY-MM-DD parses as UTC midnight, and reading it back in Eastern
-  // lands on the day before for most of the evening.
+  // round-trip: a bare YYYY-MM-DD parses as UTC midnight, and reading it back
+  // in Eastern lands on the day before for most of the evening.
   const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const dateOf = (i) => {
     if (!i.dueDate) return "";
-    const short = fmtDate(i.dueDate);
-    if (!weekdayTitles?.has?.((i.title || "").trim().toLowerCase())) return short;
-    return `${DAYS[dowOfYmd(i.dueDate)]} ${short}`;
+    const rel = relLabel(relativeDue({ dueDate: i.dueDate, today, windowDays: windowOf(i) }));
+    if (!rel) return fmtDate(i.dueDate);
+    if (!weekdayTitles?.has?.((i.title || "").trim().toLowerCase())) return rel;
+    return `${DAYS[dowOfYmd(i.dueDate)]} · ${rel}`;
   };
 
-  const graced = new Map(); // issue id -> days of window remaining, incl. today
   for (const i of issues) {
     // A shared chore goes into EVERY member's bucket, so it reads as "yours"
     // for both of you rather than sitting in a block labelled Unassigned.
@@ -186,7 +192,6 @@ export function buildDigestMessage(
         // digest contradict itself: "Due today" on Wednesday, then "3 days
         // left" on Thursday. A window is a window on every one of its days.
         const left = windowLeft(i.dueDate, today, windowOf(i));
-        if (left > 1) graced.set(i.id, left);
         // left === 1 is the last day of the window, which genuinely IS "due
         // today", so it renders as a plain item with no countdown.
         if (left >= 1) b.todayish.push(i);

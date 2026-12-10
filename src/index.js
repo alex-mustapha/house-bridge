@@ -61,7 +61,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { windowDaysFor, choreOutcome } from "./window.js";
+import { windowDaysFor, choreOutcome, relativeDue, relLabel } from "./window.js";
 import { rotationMemberNames, windowByTitle, weekdayTitles, rollingTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
@@ -157,7 +157,7 @@ async function anytimePool(env, limit = 2) {
 async function dayStatus(env, userName) {
   const today = localDate(new Date()).ymd;
   const recurring = recurringProject(env);
-  const unassignedSoon = await unassignedDueSoon(env);
+  const unassignedSoonRaw = await unassignedDueSoon(env);
   // Windows come from the templates, and whether a chore is OUTSIDE its window
   // is decided by window.js like everywhere else — the widget does not get its
   // own idea of what "overdue" means. A missing window means the due date is
@@ -178,6 +178,21 @@ async function dayStatus(env, userName) {
       today,
       windowDays: windowDaysFor(i.title, windows, i.dueDate),
     }).kind === "missed";
+  // The phrase the widget prints instead of a date: "today", "2 days left",
+  // "4 days late". Built here, not in the page, because window.js owns what
+  // those words mean and widgetpage.js is one giant template literal where
+  // every added line is a chance to break the whole script.
+  const relOf = (i) =>
+    relLabel(
+      relativeDue({
+        dueDate: i.dueDate,
+        today,
+        windowDays: windowDaysFor(i.title, windows, i.dueDate),
+      }),
+    );
+  // Up-for-grabs items are future-dated, so their phrase is "tomorrow" / "in 3
+  // days" from the same helper, rather than a date the reader has to subtract.
+  const unassignedSoon = unassignedSoonRaw.map((i) => ({ ...i, rel: relOf(i) }));
   if (userName) {
     const users = await getUsers(env);
     const u = users.find((x) =>
@@ -202,13 +217,15 @@ async function dayStatus(env, userName) {
         .filter((l) => !/^\s*—\s*\[recurring template/.test(l))
         .join("\n")
         .trim() || null;
-    // `dueDate` rides along so the widget can show how old each chore is.
-    // The list is already oldest-first; without the date the ordering is
-    // invisible and a three-day-old chore looks exactly like today's.
+    // `dueDate` rides along for the weekday on weekday-scheduled chores; `rel`
+    // is what the row actually reads. The list is already oldest-first, and
+    // without one of them the ordering is invisible — a three-day-old chore
+    // looks exactly like today's.
     const tasks = items.map((i) => ({
       title: i.title,
       url: i.url,
       dueDate: i.dueDate,
+      rel: relOf(i),
       overdue: isOverdue(i),
       onDay: onDay(i),
       rolling: isRolling(i),
@@ -244,7 +261,7 @@ async function dayStatus(env, userName) {
         .filter((i) => i.project?.name !== recurring && i.dueDate && i.dueDate <= today)
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
         .map((i) => ({
-          title: i.title, url: i.url, dueDate: i.dueDate,
+          title: i.title, url: i.url, dueDate: i.dueDate, rel: relOf(i),
           overdue: isOverdue(i), onDay: onDay(i),
         }));
       if (theirs.length) others.push({ name: other.name || other.displayName, tasks: theirs });

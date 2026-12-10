@@ -84,6 +84,47 @@ export function windowLeft(dueDate, today, windowDays = 0) {
   return daysBetweenYmd(close, today) + 1;
 }
 
+// How a chore's timing READS to a person, as one short phrase.
+//
+// Kristal's feedback, 2026-12-10: "Liked it better when it said X days left or
+// X days late instead of the date it is/was due." Lateness used to be rendered
+// and was deliberately removed (see discord.js) because "3 days late" implied a
+// deadline almost nothing in this house actually has. That objection holds for
+// "late" and NOT for "left": days-left is windowLeft() -- the real count of
+// days before the chore is scored as missed, already the number that governs
+// sweeping -- and it is the one figure that answers "do this now or let it go".
+//
+// So both come back, each meaning something true:
+//   today  -- due today and the window is still open
+//   left   -- past due but inside the window: n days to do it, today included
+//   late   -- the window has CLOSED. n counts from the DUE DATE, not from the
+//             close, because the due date is the date written on the chore and
+//             the number a person works out in their head. The window decides
+//             WHETHER it is late; the due date decides by how much.
+//   soon   -- not due yet. Only upcoming lists see this; the widget's own list
+//             is filtered to today-or-earlier.
+export function relativeDue({ dueDate, today, windowDays = 0 }) {
+  if (!dueDate || !today) return null;
+  if (dueDate > today) return { kind: "soon", n: daysBetweenYmd(dueDate, today) };
+  const close = windowCloses(dueDate, windowDays);
+  if (today > close) return { kind: "late", n: Math.max(1, daysBetweenYmd(today, dueDate)) };
+  if (dueDate === today) return { kind: "today", n: 0 };
+  return { kind: "left", n: windowLeft(dueDate, today, windowDays) };
+}
+
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+// The phrase itself, in ONE place, so the widget and the digest cannot drift
+// into saying different things about the same chore on the same morning.
+export function relLabel(rel) {
+  if (!rel) return "";
+  if (rel.kind === "today") return "today";
+  if (rel.kind === "soon") return rel.n === 1 ? "tomorrow" : `in ${plural(rel.n, "day")}`;
+  if (rel.kind === "left") return `${plural(rel.n, "day")} left`;
+  if (rel.kind === "late") return `${plural(rel.n, "day")} late`;
+  return "";
+}
+
 // The single outcome classifier.
 //
 // `canceled` stays its own kind on purpose: a chore you decided not to do is
