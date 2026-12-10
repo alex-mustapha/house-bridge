@@ -3,7 +3,7 @@
 
 import { markPrefix } from "./marks.js";
 import { STREAK_FOOTNOTE } from "./streak.js";
-import { windowDaysFor, windowLeft, dowOfYmd, relativeDue, relLabel } from "./window.js";
+import { windowDaysFor, windowLeft, dowOfYmd, relativeDue, relLabel, urgencyKey } from "./window.js";
 
 const COLORS = {
   created: 0x2ecc71, // green
@@ -248,24 +248,27 @@ export function buildDigestMessage(
     const parts = [
       outstanding ? `**${name}** — ${outstanding} chore${outstanding === 1 ? "" : "s"}` : `**${name}**`,
     ];
-    // ONE list, oldest first, each line carrying the date the chore landed.
+    // ONE list, most urgent first, each line carrying how long you have or how
+    // long it has been sitting.
     //
-    // This replaces a "Past due" / "Today" split that rendered lateness: "3
-    // days late", "2 days left". That framing asked a question the household
-    // cannot answer — almost nothing here has a real deadline, so precise
-    // lateness was both unquantifiable and beside the point. What actually
-    // decides what to do next is how long something has been sitting, and a
-    // date ordered oldest-first says that without claiming a judgement.
+    // This replaces a "Past due" / "Today" split, and then a spell of bare
+    // dates ordered oldest-first. The dates went because they made the reader
+    // do the subtraction every morning; oldest-first went with them, because
+    // once the line shows a countdown the column has to be sorted by that
+    // countdown or it reads as unsorted. window.js urgencyKey is the ordering,
+    // and it is the same quantity the line prints.
     //
-    // The windows still exist and still govern sweeping; they just stopped
-    // being displayed. `overdue` and `todayish` are still bucketed separately
-    // because the embed colour reads them.
+    // `overdue` and `todayish` are still bucketed separately because the embed
+    // colour reads them.
     const now = [...overdue, ...todayish].sort((a, b) => {
-      // Undated chores have no age to rank by, so they sort last rather than
-      // sorting as "the beginning of time" and squatting at the top.
-      if (!a.dueDate) return b.dueDate ? 1 : 0;
-      if (!b.dueDate) return -1;
-      return a.dueDate.localeCompare(b.dueDate);
+      const d = urgencyKey({ dueDate: a.dueDate, today, windowDays: windowOf(a) }) -
+        urgencyKey({ dueDate: b.dueDate, today, windowDays: windowOf(b) });
+      // Two chores with identical urgency fall back to the date and then the
+      // title, so the digest is byte-identical on a re-run rather than
+      // depending on whatever order Linear returned.
+      if (d) return d;
+      return (a.dueDate || "").localeCompare(b.dueDate || "") ||
+        (a.title || "").localeCompare(b.title || "");
     });
     if (now.length) {
       parts.push(

@@ -291,7 +291,7 @@ only your own. Ownership is matched by Linear **user id**, not name.
 
 - The daily cron posts the chore digest to the due channel as **one block per
   person**, each with up to three parts:
-  - **Outstanding** — one list, oldest first. Each line says **how long you
+  - **Outstanding** — one list, **most urgent first**. Each line says **how long you
     have or how long it has been sitting** — `today`, `2 days left`,
     `4 days late` — rather than the date it landed on. `left` is the days
     remaining in the chore's completion window, so it is the figure that
@@ -300,6 +300,11 @@ only your own. Ownership is matched by Linear **user id**, not name.
     on the chore. A chore whose template names weekdays also carries the
     weekday (`Tue · 3 days left`), since there the day is the requirement.
     One phrasing, from `window.js` — the widget prints the same words.
+    The order is that same number: missed chores first, most overdue at the
+    top, then everything still inside its window with the least slack leading,
+    then undated. So a chore due today with no window sits **above** one due
+    today with a week of window, and the column reads top-to-bottom. Ties fall
+    back to date then title, so two runs render identically.
   - **🔜 Upcoming** — what's coming for them, dated, to the **end of the
     current calendar week** (Mon–Sun). Monday shows Mon–Sun, Friday shows
     Fri–Sun, Sunday shows only Sunday. A rolling 7-day window put next
@@ -337,11 +342,12 @@ only your own. Ownership is matched by Linear **user id**, not name.
   to also hide every-other-week chores. Today and past due are never filtered.
   > This threshold is deliberately **separate** from the on-miss cadence rule,
   > so quieting the preview doesn't change what the sweep archives.
-- **⏰ Past due** is its own section at the top, oldest first, showing how many
-  days late each chore is and who owns it. Chores are allowed to slip — the
-  point is that slipping stays *visible daily*, instead of being noticed only
-  when the sweep makes it vanish. @-mention counts include past-due work,
-  so a day with nothing new still pings whoever's carrying something.
+- **Past-due work leads the list** rather than sitting in its own section:
+  missed chores sort to the top, most overdue first, each showing how many days
+  late it is and who owns it. Chores are allowed to slip — the point is that
+  slipping stays *visible daily*, instead of being noticed only when the sweep
+  makes it vanish. @-mention counts include past-due work, so a day with
+  nothing new still pings whoever's carrying something.
 - When `DISCORD_BOT_TOKEN` + `DISCORD_DUE_CHANNEL_ID` are set, the digest is posted
   **by the bot** with a single **actions dropdown** (multi-select, up to 25): pick
   "✓ &lt;chore&gt;" to mark an assigned chore done, or "🙋 &lt;chore&gt;" to claim an

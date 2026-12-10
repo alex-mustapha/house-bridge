@@ -125,6 +125,38 @@ export function relLabel(rel) {
   return "";
 }
 
+// Sort key for a list of outstanding chores: ascending = do this one first.
+//
+// While the lists rendered DATES, oldest-due-first was self-evidently ordered
+// and the window was deliberately kept out of it — a generous window is not a
+// judgement about how long something has been sitting. Rendering the phrase
+// instead broke that: "22 days late / 26 days left / 10 days left / 2 days
+// late" down a column reads as unsorted, because the number on the line and
+// the thing being sorted by were no longer the same quantity.
+//
+// So the key IS the quantity on the line. One axis — how long until this is
+// (or was) scored a miss:
+//
+//   already missed  — first, most-late at the top, by the days-late shown
+//   open window     — least slack first, which correctly ranks a chore due
+//                      today with no window ABOVE one due today with five
+//                      days of window: windowLeft counts today, so the former
+//                      is 1 and the latter 6
+//   not due yet     — after everything live, soonest first
+//   no date at all  — last. Nothing to rank it by, and sorting it as the
+//                      beginning of time parks it permanently at the top.
+//
+// BIG is only a band separator; nothing in this house is a million days late.
+const BIG = 1e6;
+export function urgencyKey({ dueDate, today, windowDays = 0 }) {
+  if (!dueDate || !today) return Infinity;
+  const rel = relativeDue({ dueDate, today, windowDays });
+  if (!rel) return Infinity;
+  if (rel.kind === "late") return -(BIG + rel.n);
+  if (rel.kind === "soon") return BIG + rel.n;
+  return windowLeft(dueDate, today, windowDays);
+}
+
 // The single outcome classifier.
 //
 // `canceled` stays its own kind on purpose: a chore you decided not to do is

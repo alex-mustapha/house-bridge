@@ -61,7 +61,7 @@ import {
   fetchRecurringTemplates,
   fetchChoresForCalendar,
 } from "./linear.js";
-import { windowDaysFor, choreOutcome, relativeDue, relLabel } from "./window.js";
+import { windowDaysFor, choreOutcome, relativeDue, relLabel, urgencyKey } from "./window.js";
 import { rotationMemberNames, windowByTitle, weekdayTitles, rollingTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
@@ -190,6 +190,21 @@ async function dayStatus(env, userName) {
         windowDays: windowDaysFor(i.title, windows, i.dueDate),
       }),
     );
+  // Most urgent first, by the same key the digest sorts on — so the two
+  // surfaces agree on the order as well as the wording. Sorting by due date
+  // would leave the countdown column reading "22 days late / 26 days left /
+  // 10 days left", which looks like no order at all. Ties fall back to the
+  // date and then the title so the list does not reshuffle between polls.
+  const byUrgency = (a, b) => {
+    const d =
+      urgencyKey({ dueDate: a.dueDate, today, windowDays: windowDaysFor(a.title, windows, a.dueDate) }) -
+      urgencyKey({ dueDate: b.dueDate, today, windowDays: windowDaysFor(b.title, windows, b.dueDate) });
+    return (
+      d ||
+      (a.dueDate || "").localeCompare(b.dueDate || "") ||
+      (a.title || "").localeCompare(b.title || "")
+    );
+  };
   // Up-for-grabs items are future-dated, so their phrase is "tomorrow" / "in 3
   // days" from the same helper, rather than a date the reader has to subtract.
   const unassignedSoon = unassignedSoonRaw.map((i) => ({ ...i, rel: relOf(i) }));
@@ -206,8 +221,7 @@ async function dayStatus(env, userName) {
     const items = (await fetchAssignedActiveIssues(env, u.id)).filter(
       (i) => i.project?.name !== recurring && i.dueDate && i.dueDate <= today,
     );
-    // Soonest-due first so the widget's short list shows the most pressing.
-    items.sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
+    items.sort(byUrgency);
     // `steps` powers the widget's expandable checklist: the chore's own copied
     // description, minus the trailing template backlink the generator appends
     // (useful in Linear, noise on a phone).
@@ -218,9 +232,9 @@ async function dayStatus(env, userName) {
         .join("\n")
         .trim() || null;
     // `dueDate` rides along for the weekday on weekday-scheduled chores; `rel`
-    // is what the row actually reads. The list is already oldest-first, and
-    // without one of them the ordering is invisible — a three-day-old chore
-    // looks exactly like today's.
+    // is what the row actually reads. The list is already in urgency order, so
+    // `rel` is also what makes that order visible — without it a chore five
+    // days late looks exactly like today's.
     const tasks = items.map((i) => ({
       title: i.title,
       url: i.url,
@@ -259,7 +273,7 @@ async function dayStatus(env, userName) {
       if (!other || other.id === u.id) continue;
       const theirs = (await fetchAssignedActiveIssues(env, other.id))
         .filter((i) => i.project?.name !== recurring && i.dueDate && i.dueDate <= today)
-        .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
+        .sort(byUrgency)
         .map((i) => ({
           title: i.title, url: i.url, dueDate: i.dueDate, rel: relOf(i),
           overdue: isOverdue(i), onDay: onDay(i),

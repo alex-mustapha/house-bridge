@@ -341,20 +341,69 @@ test("every chore carries how long it has been sitting, not its date", () => {
   assert.ok(!/Oct 13/.test(d), "and the date itself is gone from the line");
 });
 
-test("chores are ordered oldest first, whatever their windows", () => {
+test("chores are ordered most urgent first, and the window counts", () => {
+  // This REVERSES the old rule. Oldest-due-first was right while the line
+  // showed a date; now that it shows a countdown, the column has to be sorted
+  // by the countdown or it reads as unsorted. A generous window on the oldest
+  // chore is no longer "not a judgement about age" — it is the number printed
+  // on the line, so it must drive the position too.
   const issues = [
     mk("2026-10-14", "Alex", "Middle"),
-    mk("2026-10-09", "Alex", "Oldest"),
+    mk("2026-10-09", "Alex", "Slack"), // oldest, but a 30-day window
     mk("2026-10-15", "Alex", "Newest"),
   ];
   const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
-    // A generous window on the oldest one must not reorder it: the window is
-    // not a judgement about age.
-    windowByTitle: windowMap([["Oldest", 30]]),
+    windowByTitle: windowMap([["Slack", 30]]),
   }).embeds[0].description;
   const at = (t) => d.indexOf(t);
-  assert.ok(at("Oldest") < at("Middle"), "oldest at the top");
-  assert.ok(at("Middle") < at("Newest"), "then the rest in date order");
+  assert.ok(at("Middle") < at("Newest"), "both missed: the later-missed one is less late");
+  assert.ok(at("Newest") < at("Slack"), "and a chore still inside its window comes after both");
+});
+
+test("among missed chores the most overdue leads", () => {
+  const issues = [
+    mk("2026-10-14", "Alex", "Recent"),
+    mk("2026-10-01", "Alex", "Ancient"),
+    mk("2026-10-10", "Alex", "Older"),
+  ];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {}).embeds[0].description;
+  const at = (t) => d.indexOf(t);
+  assert.ok(at("Ancient") < at("Older"), "16 days late above 7");
+  assert.ok(at("Older") < at("Recent"), "7 days late above 3");
+});
+
+test("among chores still in their windows the least slack leads", () => {
+  // Both land today. The one with no window has only today; the other has a
+  // week. Ordering by due date alone cannot tell them apart.
+  const issues = [mk(TODAY, "Alex", "Roomy"), mk(TODAY, "Alex", "Tight")];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {
+    windowByTitle: windowMap([["Roomy", 7]]),
+  }).embeds[0].description;
+  assert.ok(d.indexOf("Tight") < d.indexOf("Roomy"));
+});
+
+test("a missed chore always outranks a live one", () => {
+  const issues = [mk(TODAY, "Alex", "DueNow"), mk("2026-10-16", "Alex", "Missed")];
+  const d = buildDigestMessage(issues, {}, TODAY, [], [], null, {}).embeds[0].description;
+  assert.ok(d.indexOf("Missed") < d.indexOf("DueNow"), "1 day late above today");
+});
+
+test("equal urgency falls back to date then title, so re-runs match", () => {
+  // Nothing about Linear's return order may leak into the digest, or two runs
+  // a second apart render differently and the dedupe-by-content check breaks.
+  const a = buildDigestMessage(
+    [mk("2026-10-13", "Alex", "Bravo"), mk("2026-10-13", "Alex", "Alpha")],
+    {}, TODAY, [], [], null, {},
+  ).embeds[0].description;
+  const b = buildDigestMessage(
+    [mk("2026-10-13", "Alex", "Alpha"), mk("2026-10-13", "Alex", "Bravo")],
+    {}, TODAY, [], [], null, {},
+  ).embeds[0].description;
+  // `mk` stamps a fresh id per call, so compare the ORDER rather than the
+  // whole string, which carries those ids in its links.
+  const order = (d) => [...d.matchAll(/\[(Alpha|Bravo)\]/g)].map((m) => m[1]);
+  assert.deepEqual(order(a), ["Alpha", "Bravo"]);
+  assert.deepEqual(order(b), order(a), "input order must not reach the render");
 });
 
 test("a chore inside its window counts down, one past it counts up", () => {

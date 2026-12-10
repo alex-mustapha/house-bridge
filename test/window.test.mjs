@@ -18,6 +18,7 @@ import {
   windowLeft,
   relativeDue,
   relLabel,
+  urgencyKey,
   choreOutcome,
   STATUS_OF_KIND,
 } from "../src/window.js";
@@ -276,4 +277,61 @@ test("the count survives both DST changes", () => {
 
 test("an unknown kind renders as nothing rather than throwing", () => {
   assert.equal(relLabel({ kind: "wat", n: 3 }), "");
+});
+
+// --- the order the phrase has to be read in ---------------------------------
+// Ordering by due date was self-evident while the line showed a date. Showing
+// a countdown instead means the column must be sorted BY that countdown.
+
+const TD = "2026-12-10";
+const key = (dueDate, windowDays = 0) => urgencyKey({ dueDate, today: TD, windowDays });
+const order = (rows) =>
+  [...rows].sort((a, b) => key(a[1], a[2]) - key(b[1], b[2])).map((r) => r[0]);
+
+test("missed, then live, then upcoming, then undated", () => {
+  assert.deepEqual(
+    order([
+      ["undated", null, 0],
+      ["upcoming", "2026-12-12", 0],
+      ["live", TD, 0],
+      ["missed", "2026-12-08", 0],
+    ]),
+    ["missed", "live", "upcoming", "undated"],
+  );
+});
+
+test("among missed chores the most overdue leads", () => {
+  assert.deepEqual(
+    order([["recent", "2026-12-09", 0], ["ancient", "2026-11-10", 0], ["older", "2026-12-01", 0]]),
+    ["ancient", "older", "recent"],
+  );
+});
+
+test("among live chores the least slack leads, not the oldest", () => {
+  // The whole reversal in one assertion: "slack" is due two days before
+  // "tight" and is therefore OLDER, but it has a fortnight of window left and
+  // tight has only today.
+  assert.deepEqual(
+    order([["slack", "2026-12-08", 14], ["tight", TD, 0]]),
+    ["tight", "slack"],
+  );
+});
+
+test("a chore due today with a long window is not urgent", () => {
+  // windowLeft counts today, so no window is 1 and a five-day window is 6.
+  assert.ok(key(TD, 0) < key(TD, 5));
+});
+
+test("one day late outranks every chore still inside its window", () => {
+  assert.ok(key("2026-12-09", 0) < key(TD, 0), "late beats the tightest live chore");
+});
+
+test("the soonest upcoming chore leads its band", () => {
+  assert.ok(key("2026-12-11", 0) < key("2026-12-20", 0));
+  assert.ok(key(TD, 30) < key("2026-12-11", 0), "but a live chore still comes first");
+});
+
+test("no date sorts last however the key is compared", () => {
+  assert.equal(key(null, 0), Infinity);
+  assert.equal(urgencyKey({ dueDate: TD, today: null }), Infinity);
 });
