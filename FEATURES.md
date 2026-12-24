@@ -24,7 +24,10 @@ Two entry points in one Worker:
 - **`fetch()`** — receives Linear webhooks (real-time events), Discord
   interactions (slash commands + menus), calendar/status/dashboard pages, and the
   keyed toolkit endpoints.
-- **`scheduled()`** — the daily cron (`0 10 * * *` UTC = 6am EDT / 5am EST).
+- **`scheduled()`** — the daily cron, **8am Eastern year-round**. Cloudflare
+  cron is UTC and ignores daylight saving, so both `0 12 * * *` and
+  `0 13 * * *` fire and the Worker drops whichever is not 8am here (exactly one
+  is, on any date). Nothing needs hand-editing at the DST boundary.
   Every day: settle expired pauses → **generate + reconcile the window** →
   digest → cap check → auto-archive. **Mondays** add the weekly recap
   (scoreboard → D1 snapshot). **Sundays** refresh template schedule comments.

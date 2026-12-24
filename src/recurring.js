@@ -334,6 +334,23 @@ function matchMembers(spec, users) {
 // Current date in America/New_York (Eastern). Computing the day in local time
 // (not UTC) means weekday / day-of-month / week-phase / due dates reflect the
 // household's actual calendar day no matter when the UTC cron fires. DST-safe.
+// The hour of the day in Eastern, 0-23. Cloudflare cron is UTC and has no idea
+// daylight saving exists, so a single UTC trigger cannot hold a fixed local
+// time: "0 10 * * *" was 6am through the summer and silently became 5am on
+// Nov 1. Rather than hand-editing the crontab twice a year — which is what the
+// old comment in wrangler.toml asked for, and nobody did — the Worker fires on
+// BOTH candidate UTC hours and uses this to run on the one that is actually
+// 8am here. Same trick, same timezone source, as localDate.
+export function localHour(now) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    hour: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  // Intl renders midnight as "24" in some ICU versions, so fold it back to 0.
+  return +parts.find((x) => x.type === "hour").value % 24;
+}
+
 export function localDate(now) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/New_York",

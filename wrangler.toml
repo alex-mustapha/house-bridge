@@ -6,18 +6,25 @@ compatibility_date = "2026-01-01"
 # second, unrelated Worker of the same name instead of updating this one.
 account_id = "8b74b28235d1fb890e45422ca8edc2c7"
 
-# Daily digest + recurring-chore creation.
-# IMPORTANT: Cloudflare cron is UTC and does NOT observe daylight saving.
-# "0 10 * * *" = 6:00am EDT (summer) / 5:00am EST (winter) for US Eastern.
-# To hold a steady 6am through winter, switch to "0 11 * * *" when EST starts
-# (Nov 1 2026) and back to "0 10 * * *" in March. Left on 10 so it is 6am now;
-# without the switch it drifts an hour earlier for the winter.
+# Daily digest + recurring-chore creation, at 8am Eastern year-round.
+#
+# Cloudflare cron is UTC and does NOT observe daylight saving, so no single
+# trigger holds a fixed local hour: the old "0 10 * * *" was 6am through the
+# summer and silently became 5am when EST started. Its comment asked for a
+# hand-edit twice a year, which of course never happened.
+#
+# So BOTH candidate hours fire and the Worker drops the wrong one. src/index.js
+# compares the trigger's scheduled time against DIGEST_HOUR_ET (8) using the
+# same America/New_York conversion as every other date in this project, so
+# exactly one of the two runs on any given date and nothing needs editing at
+# the DST boundary.
 [triggers]
-# 10:00 UTC = 6am EDT / 5am EST — the main daily run.
+# 12:00 UTC = 8am EDT (summer) — runs Mar-Nov, skipped in winter (7am).
+# 13:00 UTC = 8am EST (winter) — runs Nov-Mar, skipped in summer (9am).
 # 02:00 UTC = 10pm EDT / 9pm EST the PREVIOUS evening — the leisure backstop,
 # which gives the day that is ending a verdict if nobody logged one. Computed
 # in Eastern, so it always lands on the correct calendar day either side of DST.
-crons = ["0 10 * * *", "0 2 * * *"]
+crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *"]
 
 # Non-secret config. Secrets (API keys, webhook URLs) are set via
 # `wrangler secret put NAME` — see README.

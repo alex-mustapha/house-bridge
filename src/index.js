@@ -62,7 +62,7 @@ import {
   fetchChoresForCalendar,
 } from "./linear.js";
 import { windowDaysFor, choreOutcome, relativeDue, relLabel, urgencyKey } from "./window.js";
-import { rotationMemberNames, windowByTitle, weekdayTitles, rollingTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling } from "./recurring.js";
+import { rotationMemberNames, windowByTitle, weekdayTitles, rollingTitles, frequentChoreTitles, runWeek, forceReplace, localDate, annotateTemplates, describeTemplate, describeAllTemplates, parseDuration, processExpiredPauses, choreCost, runRolling, inspectRolling, localHour } from "./recurring.js";
 import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
@@ -73,6 +73,12 @@ import { choreMarks } from "./marks.js";
 // The end-of-day leisure backstop runs on its own schedule; everything else
 // is the morning run. Keep in sync with `crons` in wrangler.toml.
 const LEISURE_CRON = "0 2 * * *";
+// What time the digest should land, in Eastern. Cloudflare cron is UTC and
+// ignores daylight saving, so one trigger cannot hold a fixed local hour: the
+// old "0 10 * * *" was 6am all summer and quietly became 5am on Nov 1.
+// wrangler.toml now fires at BOTH 12:00 and 13:00 UTC — exactly one of which
+// is 8am here on any given date — and the other is dropped below.
+const DIGEST_HOUR_ET = 8;
 import { COMMANDS } from "./commands.js";
 import { renderDashboardPage } from "./dashboardpage.js";
 import { buildICS } from "./calendar.js";
@@ -960,6 +966,17 @@ export default {
     // weekly recap on Mondays.
     if (event?.cron === LEISURE_CRON) {
       ctx.waitUntil(autoLogLeisure(env).catch((e) => console.error("auto leisure failed:", e)));
+      return;
+    }
+    // Two morning triggers, one run. Judged on `scheduledTime` rather than
+    // "now" so a late invocation is still measured by the slot it was meant to
+    // fill — reading the clock instead would drop the run entirely if
+    // Cloudflare fired it a few minutes after the hour turned.
+    const hour = localHour(new Date(event?.scheduledTime ?? Date.now()));
+    if (hour !== DIGEST_HOUR_ET) {
+      // The off-peak twin. Not an error: on this date it is the other trigger
+      // that lands on 8am Eastern.
+      console.log(`Skipping ${event?.cron} — ${hour}:00 Eastern, not ${DIGEST_HOUR_ET}:00.`);
       return;
     }
     ctx.waitUntil(handleCron(env));

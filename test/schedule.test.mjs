@@ -10,6 +10,7 @@ import {
   targetDayOfMonth,
   defaultOnMiss,
   localDate,
+  localHour,
 } from "../src/recurring.js";
 
 // Noon UTC is mid-morning Eastern, so the calendar day is unambiguous either
@@ -135,4 +136,93 @@ test("nextOccurrences returns ascending dates and honours the skip predicate", (
   assert.deepEqual([...got].sort(), got, "must be ascending");
   const skipped = nextOccurrences(chore, 3, (ymd) => ymd === got[0]);
   assert.ok(!skipped.includes(got[0]), "skip predicate must exclude held dates");
+});
+
+// --- which UTC trigger is 8am here ------------------------------------------
+// Cloudflare cron is UTC and has no daylight saving, so wrangler.toml fires at
+// BOTH 12:00 and 13:00 UTC and index.js drops whichever is not 8am Eastern.
+// What has to hold is that EXACTLY ONE of them is 8 on any date -- one digest a
+// day, never two, never none.
+
+const DIGEST_HOUR_ET = 8; // must match src/index.js
+const hoursAt = (ymd) =>
+  ["12", "13"].map((h) => localHour(new Date(`${ymd}T${h}:00:00Z`)));
+
+const DATES = [
+  "2026-01-01", // deep winter, EST
+  "2026-03-07", // the day before spring forward
+  "2026-03-08", // spring forward
+  "2026-03-09", // the day after
+  "2026-07-15", // deep summer, EDT
+  "2026-10-31", // the day before fall back
+  "2026-11-01", // fall back
+  "2026-11-02", // the day after
+  "2026-12-24",
+  "2027-03-14", // next year's spring forward
+  "2027-11-07", // next year's fall back
+];
+
+test("exactly one of the two triggers is 8am Eastern, every day of the year", () => {
+  for (const ymd of DATES) {
+    const hits = hoursAt(ymd).filter((h) => h === DIGEST_HOUR_ET);
+    assert.equal(hits.length, 1, `${ymd} fired ${hits.length} times, not once`);
+  }
+});
+
+test("and it is the later trigger in winter, the earlier one in summer", () => {
+  // The whole reason both exist. If this ever inverts, the gate is reading the
+  // wrong timezone.
+  assert.deepEqual(hoursAt("2026-01-01"), [7, 8], "EST: 13:00 UTC is 8am");
+  assert.deepEqual(hoursAt("2026-07-15"), [8, 9], "EDT: 12:00 UTC is 8am");
+});
+
+test("the handover happens on the DST dates themselves", () => {
+  // Fall back is Nov 1: Oct 31 is still summer, Nov 1 is already winter. The
+  // change must land ON the boundary, not a day either side of it, or that day
+  // gets two digests or none.
+  assert.deepEqual(hoursAt("2026-10-31"), [8, 9], "still EDT");
+  assert.deepEqual(hoursAt("2026-11-01"), [7, 8], "EST from the 1st");
+  assert.deepEqual(hoursAt("2026-03-07"), [7, 8], "still EST");
+  assert.deepEqual(hoursAt("2026-03-08"), [8, 9], "EDT from the 8th");
+});
+
+test("a trigger that fires a few minutes late still counts as its own hour", () => {
+  // index.js reads event.scheduledTime, not the clock. Pinning the underlying
+  // behaviour: 13:00 UTC is hour 13 right up to the turn, so a run dispatched
+  // at 13:59 is still the 8am slot in winter.
+  assert.equal(localHour(new Date("2026-12-24T13:59:59Z")), DIGEST_HOUR_ET);
+  assert.equal(localHour(new Date("2026-12-24T14:00:00Z")), 9, "but 14:00 is not");
+});
+
+test("midnight reads as 0", () => {
+  assert.equal(localHour(new Date("2026-12-24T05:00:00Z")), 0);
+  assert.equal(localHour(new Date("2026-07-15T04:00:00Z")), 0);
+});
+
+test("an ICU that renders midnight as 24 is folded back to 0", () => {
+  // This runtime's ICU gives "00", so the fold is unreachable here — but
+  // workerd is a different build and some ICU versions do render hour12:false
+  // midnight as "24". A 24 would never equal any hour a caller compares
+  // against, so the run would be dropped silently. Stub Intl to prove the fold
+  // actually happens rather than trusting a branch no test can reach.
+  const real = globalThis.Intl;
+  globalThis.Intl = {
+    DateTimeFormat: class {
+      formatToParts() {
+        return [{ type: "hour", value: "24" }];
+      }
+    },
+  };
+  try {
+    assert.equal(localHour(new Date("2026-12-24T05:00:00Z")), 0);
+  } finally {
+    globalThis.Intl = real;
+  }
+});
+
+test("the leisure backstop lands the previous evening, not the same morning", () => {
+  // 02:00 UTC is 9pm EST / 10pm EDT the day BEFORE, which is the whole point:
+  // it closes the day that is ending.
+  assert.equal(localHour(new Date("2026-12-25T02:00:00Z")), 21);
+  assert.equal(localDate(new Date("2026-12-25T02:00:00Z")).ymd, "2026-12-24");
 });
