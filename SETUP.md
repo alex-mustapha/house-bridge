@@ -80,4 +80,6 @@ Create an issue in Linear → watch it appear in the logs and in `#chores-activi
       (and again any time `src/commands.js` changes)
 - [ ] Enable Linear's native Discord integration to create issues from Discord
       (README "Creating issues & projects from Discord")
-- [ ] Adjust cron time in `wrangler.toml` for EST winter (see notes in that file)
+- [ ] ~~Adjust cron time in `wrangler.toml` for EST winter~~ — no longer needed.
+      Both candidate UTC hours fire and the Worker runs the one that is 8am
+      Eastern, so the DST boundary needs no hand-editing.

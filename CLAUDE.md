@@ -13,10 +13,14 @@ for a two-person household chore system (Alex + Kristal).
 Two control surfaces, deliberately split:
 - **Linear templates** (the Recurring project) define **permanent, repeating** chores via
   labels/directives: cadence, weekday, month, day-of-month, `start:`/`end:`, `count:`,
-  `estimate:`, `silent`, `paused`, `opposite:`, `every: Nd|Nw|Nm`.
+  `estimate:`, `effort:`, `window:`, `days:`, `silent`, `paused`, `both`, `opposite:`,
+  `same:`, `assign:`, `every: Nd|Nw|Nm`. The complete set is one regex,
+  `DESC_DIRECTIVE_RE` in recurring.js — if a directive is not in it, it does not
+  exist AND is not stripped from the spawned copy, so it ships as body text.
 - **`/chores` Discord slash command** is for **one-off / transient** changes:
-  `pause`/`resume` (scoped), `done`, `claim`, `unclaim`, `snooze`, `skip`, `add`, `pauses`,
-  `weight`, `calendar`, `sync`, `help`. Discord is the user's preferred primary interface for
+  `pause`/`resume` (scoped), `done`, `claim`, `unclaim`, `cancel`, `needswork`, `skip`,
+  `add`, `pauses`, `weight`, `calendar`, `sync`, `reshuffle`, `templates`, `insights`,
+  `archive`, `admin`, `help`. Discord is the user's preferred primary interface for
   everything except templating.
 
 **New one-off scheduling features → add as `/chores` subcommands, NOT new endpoints/labels.**
@@ -42,7 +46,10 @@ Shared helpers — use them, don't re-derive:
   shape is built. It previously existed as three parallel copies — `buildDefs` (generation),
   `summarizeTemplate` (`/describe`) and `annotateTemplates` (the schedule comment) — and they
   drifted twice in two days: `weekdays-only` reached two of three, `paused` reached two of three.
-- **`streak.js`** is the only streak definition. **`snoozeIssue`** is the only snooze.
+- **`streak.js`** is the only streak definition. **`window.js`** is the only definition of a
+  completion window, of "late", and of the phrase each surface prints for it (`relativeDue` /
+  `relLabel`) and the order they are listed in (`urgencyKey`). Snooze no longer exists in any
+  form — see the `snoozed` label below, which is a different thing.
 - `ROTATION_MEMBERS` lives outside the repo and every consumer is `if (env.ROTATION_MEMBERS)`, so
   losing it would silently stop rotation rather than erroring. `runWeek` now logs a loud error when
   it's absent.
@@ -130,10 +137,12 @@ When adding any scheduling directive, grep for the field name and expect **two**
 plus the `describeBase` summary text.
 
 Markers that protect manual intent (labels on the generated chore, not the template):
-- **`snoozed`** — set by `/chores snooze`. A snoozed chore sits on a date its template never
-  generates, which is indistinguishable from a stale copy left by a schedule change, so the
-  reconcile pass would archive it. Generation runs DAILY now, so without this a snooze was
-  usually destroyed within 24h. Reconcile skips anything carrying it.
+- **`snoozed`** — set by the WEBHOOK when a due date is changed by hand in Linear. (It outlived
+  the snooze feature, which was removed entirely; the label was never really about snoozing.) Such
+  a chore sits on a date its template never generates, which is indistinguishable from a stale copy
+  left by a schedule change, so the reconcile pass would archive it. Generation runs DAILY, so
+  without this a date you drag yourself is destroyed within 24h. Reconcile skips anything
+  carrying it.
 - **`claimed`** — set by every claim path (digest dropdown, `/chores claim`, widget `/claim`).
   Exempts the chore from automatic rebalancing, notably the `opposite:` re-split: taking on both
   halves of a pair is a legitimate choice and must stick.
@@ -366,10 +375,14 @@ Monthly review (`src/insights.js` + `src/insightspost.js`):
   0 back into the rolling window. It was invisible in testing because the 120-day default happens
   to cover almost the whole log — the reported window just said "120 days" instead of "all time".
   `/admin insights` defaults to all time; the monthly cron keeps the rolling window.
-- It is gated inside the DAILY cron on `dom === 1`, not given its own trigger. The scheduled
-  handler dispatches on the cron string and anything that isn't `LEISURE_CRON` falls through to the
-  full daily job — a third trigger would have run generation, the digest and the sweep twice over
-  every month.
+- It is gated inside the DAILY cron on `dom === 1`, not given its own trigger — a trigger of its
+  own would have run generation, the digest and the sweep twice over every month.
+- The scheduled handler dispatches on the cron string: `LEISURE_CRON` (02:00 UTC) does the leisure
+  backstop and returns. Everything else is a candidate for the full daily job, but TWO triggers
+  fire for it (12:00 and 13:00 UTC) and the handler drops whichever is not `DIGEST_HOUR_ET` by
+  `localHour(event.scheduledTime)`. That is how 8am Eastern holds year-round without hand-editing
+  the crontab at each DST boundary. Adding a third morning trigger means adding its UTC hour to
+  that comparison, or it will post a second digest.
 
 Where things post (resolved by `/channels?key=`, which names each webhook's channel):
 - **#recap** — weekly recap and the monthly review (`STATS || DUE || DEFAULT`)
@@ -384,8 +397,8 @@ Title lookups: exact beats substring (`pickBestMatch`)
   laundry** — and those two are due the same Saturday, so the old due-date sort chose between them
   arbitrarily. `/chores done chore:Laundry` could resolve the wrong chore.
 - `pickBestMatch(matches, text)` prefers an exact (trimmed, case-insensitive) title and only falls
-  back to soonest-due among substring hits. Used by `markChoreDone`, `cancelChore`, `snoozeChore`
-  and `pickChore` — all four had their own copy of the sort. It does not mutate its input.
+  back to soonest-due among substring hits. Used by `markChoreDone`, `cancelChore` and
+  `pickChore` — each had its own copy of the sort. It does not mutate its input.
 - Anything new that resolves a chore from user-typed text goes through it. Overlapping titles are
   normal now ("Laundry" / "Put away laundry"), so substring-only matching is a live hazard.
 

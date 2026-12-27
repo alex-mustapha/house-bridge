@@ -346,10 +346,10 @@ export function buildDigestMessage(
   // definition src/window.js gives every other surface. It used to be a raw
   // `dueDate < today`, which was a second, harsher definition hiding in the
   // colour: a chore with six days of window turned the bar red the morning
-  // after its due date. That was invisible while the digest also said "past
-  // due" in text, and it is the only lateness signal left now that the list
-  // shows plain dates — so it has to agree with the window or it is just noise
-  // in a different channel.
+  // after its due date. The list now says "past due" in a heading and "N days
+  // late" on the line, so the bar is no longer the only lateness signal — but
+  // it is read at a glance, before any text, so disagreeing with the window
+  // would be worse than saying nothing.
   const hasOverdue = issues.some(
     (i) => i.dueDate && i.dueDate < today && windowLeft(i.dueDate, today, windowOf(i)) < 1,
   );

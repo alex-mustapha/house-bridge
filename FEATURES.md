@@ -84,7 +84,7 @@ active window, effort, and next dates.
 
 | Label | Purpose |
 |---|---|
-| **frequency** (one) | `daily` `weekly` `biweekly` `triweekly` `semi-monthly` `monthly` `bimonthly` `semi-annually` `annually`. *(Optional if you use the `every:` directive.)* |
+| **frequency** (one) | `daily` `weekly` `biweekly` `triweekly` `semi-monthly` `monthly` `bimonthly` `semi-annually` `annually`. *(Optional if you use the `every:` directive.)* **Not deprecated** — anything anchored to a weekday or a day of the month needs one, because `every:` has no concept of either. 24 of 43 templates use these. |
 | **weekday** (any) | `monday`…`sunday` for weekly-family cadences. **Omit** to make it an "any day" chore (due Sunday, or N/week via `count:`). |
 | **month** (any) | `january`…`december`. Limits a chore to those months **every year** (all cadences — e.g. a weekly mow chore only May–Sep). For monthly-family cadences it also picks which month(s) the cycle lands on. |
 | **day-of-month** | `first` / `middle` / `last` → 1st / 15th / last day (monthly-family). |
@@ -101,7 +101,7 @@ Parsed from the template description, then stripped from the spawned copy.
 |---|---|
 | `start: 2026-06-27` | First eligible date; also **anchors** every-N-weeks / every-N-months / `every:` cycles. |
 | `end: 2026-10-31` | Last eligible date; stops recurring after it. |
-| `every: N[d\|w\|m]` | **Rolling interval** from `start:` (required): `d`=days (default), `w`=weeks, `m`=calendar months. e.g. `every: 3d`, `every: 2w`, `every: 3m`. No frequency label needed. |
+| `every: N[d\|w\|m]` | **Interval from the last completion**: `d`=days (default), `w`=weeks, `m`=calendar months. e.g. `every: 3d`, `every: 2w`, `every: 3m`. No frequency label needed, and `start:` is optional (it only sets the earliest date). **With no weekday label this makes the chore rolling** — see below. |
 | `count: 3` | "Any day" chore (weekly-family, no weekday label): times per week, auto-spread. Default 1 (due Sunday). |
 | `estimate: 30m` | **Time** (`30m`, `1h30m`, …). Unestimated chores default to 15 min. |
 | `effort: 1..5` | **Difficulty** (1 easiest, 5 hardest, default 3 = neutral). Multiplies the time-based balance cost (`0.5×`…`2×`), so a long-but-easy chore counts less and a short-but-hard one more. |
@@ -109,10 +109,37 @@ Parsed from the template description, then stripped from the spawned copy.
 | `dueafter: 2` | Due N days out instead of today. |
 | `window: 2` | **Completion window.** The chore may be done any time from its due date through N days after it, so `window: 2` gives three usable days. The **end of that span is the deadline everywhere** — digest, weekly recap, stored `chore_log` status and the monthly review. `grace: 2` is the older spelling and still parses. |
 | `opposite: Cook Dinner` | Assign the *other* person from that chore's owner on the same day. **Re-checked every run**, not just at generation: a claim, pause cover or debt reassignment on either side used to leave both halves on one person with nothing to notice. A chore someone deliberately claimed (`claimed` label) is never re-split. |
+| `days: rhythm` | What the weekday labels MEAN. `required` (default) = something outside the house sets the day (bin collection, a robot's run days), so missing it is a real failure. `rhythm` = the days are a beat chosen to spread load, so the chore is judged at the **end of its week** instead. Declared, never inferred — nothing in the data tells the two cases apart. |
+| `same: Laundry` | Assign **whoever owns** that chore on the same day — the mirror of `opposite:`, for a follow-on chore that should travel with the first rather than away from it. |
 | `assign: monday=Kristal, friday=Alex` | **Per-weekday fixed owner.** Splits one chore across people by day, so a single template can cover "Kristal cooks Mon/Wed, Alex cooks Fri" without duplicating it. Weekdays you don't list fall through to normal rotation, so `assign: friday=Alex` pins only Fridays. A template-level **assignee** pins *every* occurrence and wins outright. Names match loosely, same as elsewhere. |
 
 Anything else in the description (e.g. a `- [ ]` checklist) is copied onto each
 spawned chore.
+
+> [!IMPORTANT]
+> The complete directive set is **one regex**, `DESC_DIRECTIVE_RE` in
+> `src/recurring.js`. A line that is not in it is not a directive **and is not
+> stripped**, so it ships as body text on every spawned chore. Notably there is
+> **no `month:` directive** — months come from labels only.
+
+### Calendar vs rolling
+
+Two kinds of chore. The difference is whether a **weekday label** is present:
+
+| | Calendar | Rolling |
+|---|---|---|
+| Defined by | a cadence label + its selector (`weekly` + `monday`, `monthly` + `first`) | `every: N[d\|w\|m]` and **no weekday label** |
+| Next one is due | on schedule, done or not | `N` after the **last completion** |
+| Copies can stack up | yes | no — one live instance at a time |
+| Swept when missed | if its policy is `replace` | never |
+| `✖ not doing it` | offered | **not offered** — cancelling would not move the clock, so the next run would just recreate it. Finish it late, or hand it over. |
+
+A chore with both `every:` and weekday labels is **calendar**, not rolling.
+19 of 43 templates are rolling; the rest are calendar.
+
+`opposite:` pairs must stay calendar: the lookup is **same-date**, so two
+rolling clocks drift apart and the pairing silently degrades to plain
+load-balancing.
 
 ---
 

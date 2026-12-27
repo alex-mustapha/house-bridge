@@ -166,7 +166,9 @@ so only one can be picked at a time.
 - **weekday labels** (ungrouped, pick any): `monday` … `sunday` — used by
   `weekly`, `biweekly`, and `triweekly`
 - **month labels** (ungrouped, pick any): `january` … `december` — which month(s)
-  for `annually` / `semi-annually` / `bimonthly` (or use the `month:` directive)
+  for `annually` / `semi-annually` / `bimonthly`. On any other cadence they
+  restrict it to those months, every year (a weekly chore only May–Sep).
+  **Labels only — there is no `month:` directive.**
 - **`day-of-month` group** (pick one): `first` / `middle` / `last` →
   1st / 15th / last day — used by `monthly`, `bimonthly`, `semi-annually`,
   `annually`
@@ -201,14 +203,13 @@ What each frequency does:
 - `semi-monthly` — 1st and 15th
 - `monthly` — its day-of-month label, every month
 - `bimonthly` — its day-of-month label, every other month (default odd months;
-  `month:` overrides)
+  month labels override)
 - `semi-annually` — its day-of-month label, twice a year (default Jan & Jul;
-  `month:` overrides)
-- `annually` — its day-of-month label, once a year (default January; set
-  `month: june` etc. in the description)
+  month labels override)
+- `annually` — its day-of-month label, once a year (default January; add a
+  `june` label to move it)
 
 Optional description directives (parsed, then stripped from the copied body):
-- `month: june` or `month: jan, jul` — which month(s) for annual/semi-annual/bimonthly
 - `week: even` / `week: odd` — biweekly phase; `week: 0`/`1`/`2` — triweekly phase
 - `dueafter: 2` — due date N days out (default today)
 - `window: 2` — **completion window**: the chore may be done from its due date
@@ -226,8 +227,48 @@ Optional description directives (parsed, then stripped from the copied body):
 - `start: 2026-06-27` — the first eligible date (nothing generates before it);
   for `biweekly`/`triweekly` it also **anchors** the cycle, so it proceeds every
   2 / 3 weeks from that date (no need to figure out even/odd)
+- `end: 2026-10-31` — the last eligible date; stops recurring after it. A
+  one-time window — for a season that returns every year, use month labels
+- `every: N[d|w|m]` — interval from the **last completion**: `d`=days
+  (default), `w`=weeks, `m`=calendar months. No frequency label needed. With no
+  weekday label this makes the chore **rolling** (see below)
+- `count: 3` — for an "any day" chore (weekly-family, no weekday label): times
+  per week, auto-spread. 1 → Sun · 2 → Wed/Sun · 3 → Mon/Wed/Fri ·
+  4 → Mon/Wed/Fri/Sun · 5 → Mon–Fri · 6 → Mon–Sat · 7 → every day
+- `estimate: 30m` — time (`30m`, `1h30m`); the weekly balance is by
+  effort-adjusted time. Unestimated chores default to 15 min
+- `effort: 1..5` — difficulty (1 easiest, 5 hardest), a multiplier on the
+  time-based cost centred on 3: a long-but-easy chore (1) counts half its
+  minutes, a short-but-grueling one (5) double
+- `days: rhythm` — the weekday labels are a beat chosen to spread load, not a
+  real requirement, so the chore is judged at the **end of its week** instead of
+  on the day. Default `days: required` (something outside the house sets the
+  day). Declared, never inferred — nothing in the data tells the two apart
+- `same: Laundry` — assign **whoever owns** that chore on the same day; the
+  mirror of `opposite:`, for a follow-on chore that should travel with the first
+
+> The complete directive set is one regex, `DESC_DIRECTIVE_RE` in
+> `src/recurring.js`. A line that is not in it is not a directive **and is not
+> stripped**, so it ships as body text on every spawned chore.
 
 Every other label (e.g. `kitchen`) is copied onto the spawned chore.
+
+### Calendar vs rolling
+
+Two kinds of chore, and the difference is whether a weekday label is present:
+
+- **Calendar** — a cadence label plus its selector (`weekly` + `monday`,
+  `monthly` + `first`). Generated on schedule whether or not the last one got
+  done, so copies can stack up.
+- **Rolling** — `every: N[d|w|m]` with **no weekday label**. The next one is
+  scheduled from the **last completion**, so the clock only moves when you
+  actually do it. Never swept, and `✖ not doing it` is not offered on one:
+  cancelling would not move the clock, so the next run would just recreate it.
+  Finish it late, or hand it over.
+
+A chore with both `every:` and weekday labels is calendar, not rolling. Frequency
+labels are **not** deprecated — anything anchored to a weekday or a day of the
+month needs them, since `every:` has no concept of either.
 
 **Auto-assignment (rotation-first).** Set `ROTATION_MEMBERS` to your two members
 (names or emails — `wrangler secret put ROTATION_MEMBERS`, e.g. `Alex,Kristal`).
@@ -383,10 +424,11 @@ Ed25519-verified) for custom slash commands.
 
 | Group | Subcommands |
 |---|---|
-| Day-to-day | `done` · `claim` · `unclaim` · `skip` · `add` |
+| Day-to-day | `done` · `claim` · `unclaim` · `cancel` · `needswork` · `skip` · `add` |
 | Pause / resume | `pause` (`everyone:` / `user:` / `chore:`) · `resume` · `pauses` |
 | Scheduling | `sync` (generate now) · `reshuffle` (re-rotate upcoming chores) · `calendar` |
-| Tuning | `weight` (per-person load) · `help` |
+| Tuning | `weight` (per-person load) · `templates` (what the engine parses) · `help` |
+| Reporting | `insights` (post the chore review) · `archive` · `admin` (the keyed endpoints) |
 | Private | `leisure` — logs whether the day's chores were done before your own time. Ephemeral; one entry per day, first start counts. |
 
 Autocomplete suggests real chores and people. Ownership is matched by Linear
