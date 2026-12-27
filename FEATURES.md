@@ -82,36 +82,62 @@ active window, effort, and next dates.
 
 ### Labels
 
-| Label | Purpose |
-|---|---|
-| **frequency** (one) | `daily` `weekly` `biweekly` `triweekly` `semi-monthly` `monthly` `bimonthly` `semi-annually` `annually`. *(Optional if you use the `every:` directive.)* **Not deprecated** — anything anchored to a weekday or a day of the month needs one, because `every:` has no concept of either. 24 of 43 templates use these. |
-| **weekday** (any) | `monday`…`sunday` for weekly-family cadences. **Omit** to make it an "any day" chore (due Sunday, or N/week via `count:`). |
-| **month** (any) | `january`…`december`. Limits a chore to those months **every year** (all cadences — e.g. a weekly mow chore only May–Sep). For monthly-family cadences it also picks which month(s) the cycle lands on. |
-| **day-of-month** | `first` / `middle` / `last` → 1st / 15th / last day (monthly-family). |
-| **on-miss** | Overrides the cadence-derived default (below). `replace` — the overdue copy is **archived** by the sweep (which runs **daily**, not Mondays) once it is past its window, and superseded next cycle. `skip` — never swept: it **survives until completed**, and each recurrence still generates. |
-| **paused** | Takes this one chore off-radar until removed (source of truth for seasonal pausing). Toggle from Discord with `/chores pause chore:` / `resume chore:`. Adding it also **retracts** already-generated future copies. |
-| **silent** | Generate the chore without posting it to Discord. |
-| any **room** label | Copied onto the spawned chore (e.g. `kitchen`). |
+| Label | What it does | Use it when |
+|---|---|---|
+| **frequency** (one) | `daily` `weekly` `biweekly` `triweekly` `semi-monthly` `monthly` `bimonthly` `semi-annually` `annually` | The chore belongs on **a particular day** — a weekday, or a day of the month. Not needed if you use `every:`, but **not deprecated either**: `every:` has no concept of a weekday or a day of the month, so anything anchored to one needs a frequency label. 24 of 43 templates use these. |
+| **weekday** (any) | `monday`…`sunday`, for weekly-family cadences | The day itself is part of the requirement — bin collection, a robot's run days, a delivery. Pick several for a chore that happens more than once a week. **Omit** it to make the chore "any day" (due Sunday, or N/week via `count:`). |
+| **month** (any) | `january`…`december` | Restricting a chore to certain months, **every year**. On monthly-family cadences it also picks which month(s) the cycle lands on; on any other cadence it fences the chore into a season (a weekly mow chore only May–Sep). Use this rather than `start:`/`end:`, which are a **one-time** window. |
+| **day-of-month** (one) | `first` / `middle` / `last` → 1st / 15th / last day | Any monthly-family cadence. Required — without one, a monthly chore has no day to land on. |
+| **weekdays-only** | Nudges a weekend landing to the nearest weekday (Sat→Fri, Sun→Mon), never leaving the month | The chore needs somewhere **open**: a bank, a market, an office. Monthly-family only. |
+| **on-miss** | `replace` or `skip`, overriding the cadence-derived default | Only to override. The default is usually right: weekly-or-more-frequent → `replace` (the sweep archives the stale copy, a fresh one comes in days), rarer → `skip` (it survives until done). Set `skip` explicitly on something frequent you genuinely still owe; set `replace` on something rare you would rather see reissued than carried. |
+| **paused** | Stops generation and **retracts** already-generated future copies | Seasonal or indefinite holds — mowing in winter, a chore for a pet you are not caring for. The source of truth, so it survives a vacation pause. Toggle from Discord with `/chores pause chore:` / `resume chore:`. |
+| **silent** | Generates the chore without posting it to Discord | Something that should exist on the board and in the stats, but is not worth an announcement. |
+| **both** | The chore shows under **every** member in the digest instead of under Unassigned, and is offered once in the dropdowns | Work the two of you do together, which Linear's single-assignee field cannot express. Leave the assignee empty. |
+| any **room** label | Copied onto the spawned chore | Grouping and filtering in Linear (`kitchen`, `bathroom`, `outside`). No effect on scheduling. |
 
 ### Description directives
 
-Parsed from the template description, then stripped from the spawned copy.
+Parsed from the template description, then stripped from the spawned copy. Each
+must be alone on its own line.
 
-| Directive | Meaning |
-|---|---|
-| `start: 2026-06-27` | First eligible date; also **anchors** every-N-weeks / every-N-months / `every:` cycles. |
-| `end: 2026-10-31` | Last eligible date; stops recurring after it. |
-| `every: N[d\|w\|m]` | **Interval from the last completion**: `d`=days (default), `w`=weeks, `m`=calendar months. e.g. `every: 3d`, `every: 2w`, `every: 3m`. No frequency label needed, and `start:` is optional (it only sets the earliest date). **With no weekday label this makes the chore rolling** — see below. |
-| `count: 3` | "Any day" chore (weekly-family, no weekday label): times per week, auto-spread. Default 1 (due Sunday). |
-| `estimate: 30m` | **Time** (`30m`, `1h30m`, …). Unestimated chores default to 15 min. |
-| `effort: 1..5` | **Difficulty** (1 easiest, 5 hardest, default 3 = neutral). Multiplies the time-based balance cost (`0.5×`…`2×`), so a long-but-easy chore counts less and a short-but-hard one more. |
-| `week: even`/`odd` (biweekly) or `0`/`1`/`2` (triweekly) | Which cycle. |
-| `dueafter: 2` | Due N days out instead of today. |
-| `window: 2` | **Completion window.** The chore may be done any time from its due date through N days after it, so `window: 2` gives three usable days. The **end of that span is the deadline everywhere** — digest, weekly recap, stored `chore_log` status and the monthly review. `grace: 2` is the older spelling and still parses. |
-| `opposite: Cook Dinner` | Assign the *other* person from that chore's owner on the same day. **Re-checked every run**, not just at generation: a claim, pause cover or debt reassignment on either side used to leave both halves on one person with nothing to notice. A chore someone deliberately claimed (`claimed` label) is never re-split. |
-| `days: rhythm` | What the weekday labels MEAN. `required` (default) = something outside the house sets the day (bin collection, a robot's run days), so missing it is a real failure. `rhythm` = the days are a beat chosen to spread load, so the chore is judged at the **end of its week** instead. Declared, never inferred — nothing in the data tells the two cases apart. |
-| `same: Laundry` | Assign **whoever owns** that chore on the same day — the mirror of `opposite:`, for a follow-on chore that should travel with the first rather than away from it. |
-| `assign: monday=Kristal, friday=Alex` | **Per-weekday fixed owner.** Splits one chore across people by day, so a single template can cover "Kristal cooks Mon/Wed, Alex cooks Fri" without duplicating it. Weekdays you don't list fall through to normal rotation, so `assign: friday=Alex` pins only Fridays. A template-level **assignee** pins *every* occurrence and wins outright. Names match loosely, same as elsewhere. |
+**Timing — when the chore comes round**
+
+| Directive | What it does | Use it when |
+|---|---|---|
+| `every: N[d\|w\|m]` | Interval from the **last completion**: `d`=days (default), `w`=weeks, `m`=calendar months | The gap matters but the exact date does not — mop every two weeks, deep-clean monthly. **With no weekday label this makes the chore rolling**, so the clock only moves when you do it. No frequency label needed; `start:` optional. |
+| `start: 2026-06-27` | First eligible date; also **anchors** the biweekly / triweekly / every-N-months cycle | You want a cycle to land on a known date and would rather not work out even/odd by hand. Also to hold a new template back until a date. |
+| `end: 2026-10-31` | Last eligible date; stops recurring after it | A chore with a genuine end — a course of medication, a project. For a season that returns **every year**, use month labels instead. |
+| `week: even`/`odd` (biweekly) or `0`/`1`/`2` (triweekly) | Which cycle of the two or three | Two chores should alternate rather than land together. Usually easier to set `start:` and let it anchor. |
+| `dueafter: 2` | Due N days out instead of the day it generates | The chore is *announced* before it is *due* — you want the heads-up early. |
+| `count: 3` | "Any day" chore (weekly-family, no weekday label): times per week, auto-spread. 1 → Sun · 2 → Wed/Sun · 3 → Mon/Wed/Fri · 4 → Mon/Wed/Fri/Sun · 5 → Mon–Fri · 6 → Mon–Sat · 7 → daily | It must happen N times a week and you do not care which days. *(Not currently used — and the days it picks are fixed, so this is spread, not flexibility.)* |
+
+**Deadline — how long you get**
+
+| Directive | What it does | Use it when |
+|---|---|---|
+| `window: 2` | The chore may be done from its due date through N days after it, and **the end of that span is the deadline everywhere**: Past due vs Today in the digest, the `N days left` / `N days late` wording, the list order, the embed colour, the sweep threshold, and whether a completion is stored on-time or late. Capped at 30 | The due date is a **start**, not a deadline. Rule of thumb: roughly how long you would genuinely tolerate it sitting, and **never longer than the chore's own cycle** — a window that outlasts the gap means the chore can never be flagged late. No directive = 0 = the due date is the deadline. |
+| `days: rhythm` | The weekday labels are judged at the **end of the week** rather than on the day | The days are a beat *you* chose to spread load, not an external requirement. Default is `days: required` (something outside the house sets the day). Declared, never inferred — nothing in the data tells the two cases apart. *(Not currently used.)* |
+
+> [!NOTE]
+> A chore running **more than once a week** gets a window to the end of its week
+> automatically, whatever `window:` says. That is why Cook Dinner, Clean the
+> Kitchen and Prep for Cooper do not go past-due the morning after each slot — a
+> Thursday dinner satisfies Wednesday's, because the week still got its three.
+
+**Effort — how the load is balanced**
+
+| Directive | What it does | Use it when |
+|---|---|---|
+| `estimate: 30m` | Time (`30m`, `1h30m`, …). Unestimated chores default to 15 min | Always, on anything that is not about 15 minutes. The weekly balance is by effort-adjusted **time**, so an unestimated hour-long chore counts as a quarter of itself and quietly skews the split. |
+| `effort: 1..5` | Difficulty (1 easiest, 5 hardest, default 3 = neutral). Multiplies the time cost `0.5×`…`2×` | Time alone misrepresents the chore — a long-but-mindless one (1) or a short-but-grim one (5). Leave it off when the minutes tell the truth. |
+
+**Assignment — who gets it**
+
+| Directive | What it does | Use it when |
+|---|---|---|
+| `opposite: Change sheets` | Assign the *other* person from that chore's owner on the same day. **Re-checked every run**, not just at generation: a claim, pause cover or debt reassignment on either side used to leave both halves on one person with nothing to notice. A chore someone deliberately claimed (`claimed` label) is never re-split | Two chores that should be done **at the same time by different people**. Put it on one of the pair, not both. **Both halves must be calendar chores** — the lookup is same-date, so two rolling clocks drift apart and the pairing quietly degrades to plain load-balancing. |
+| `same: Laundry` | Assign **whoever owns** that chore on the same day | A follow-on that should travel *with* the first rather than away from it — whoever ran the wash also folds. The mirror of `opposite:`. |
+| `assign: monday=Kristal, friday=Alex` | Per-weekday fixed owner. Weekdays you do not list fall through to normal rotation, so `assign: friday=Alex` pins only Fridays. Names match loosely | One title is really split by day — "Kristal cooks Mon/Wed, Alex cooks Fri" — and you would otherwise duplicate the template per person. A template-level **assignee** pins every occurrence and wins outright. Live example: *Cook Dinner*. |
 
 Anything else in the description (e.g. a `- [ ]` checklist) is copied onto each
 spawned chore.
@@ -140,6 +166,216 @@ A chore with both `every:` and weekday labels is **calendar**, not rolling.
 `opposite:` pairs must stay calendar: the lookup is **same-date**, so two
 rolling clocks drift apart and the pairing silently degrades to plain
 load-balancing.
+
+---
+
+## Cookbook — one of every kind
+
+Every recipe is a **real template**, copied verbatim, unless marked
+*illustrative*. Check any of them live with `/chores templates chore:<name>`.
+
+### 1. Weekly, on a day that matters — *Trash*
+
+```
+Labels       weekly · monday · replace
+Assignee     Alex
+Description  estimate: 30m
+
+             - [ ] empty all bins
+             - [ ] recycling
+             - [ ] purge fridge
+             - [ ] dog poop
+```
+
+The bin goes out Monday because the truck comes Tuesday, so the weekday is a
+real requirement. `replace` is explicit but would also be the cadence default —
+a missed bin day is gone, and next Monday's is the one that matters. No window,
+so Monday is the deadline and it reads as past due on Tuesday. The checklist is
+copied onto every spawned copy.
+
+### 2. Several days a week, split by day — *Cook Dinner*
+
+```
+Labels       weekly · monday · wednesday · friday · kitchen
+Description  estimate: 1h
+
+             assign: monday=Kristal, wednesday=Kristal, friday=Alex
+```
+
+Three weekday labels on one template spawn three chores a week, and `assign:`
+splits them by day instead of needing one template per person. Days you leave
+out would rotate normally. Because it runs more than once a week it gets an
+**automatic window to the end of the week**, so a Thursday dinner satisfies
+Wednesday's slot rather than reading as a miss.
+
+### 3. A paired chore — *Clean the Kitchen*
+
+```
+Labels       weekly · monday · wednesday · friday · kitchen
+Description  opposite: Cook Dinner
+             estimate: 30m
+
+             - [ ] dishes
+             - [ ] wipe counters
+             - [ ] sweep/wipe floors
+             - [ ] wipe under stove
+```
+
+Same three days as Cook Dinner, deliberately **the other person**: whoever
+cooked doesn't wash up. The directive goes on one half of the pair only, and
+both halves must stay calendar chores — the lookup is same-date. *Nero bath*
+does the same thing against *Change sheets*, with `window: 7`.
+
+### 4. N times a week, days unimportant — *illustrative*
+
+```
+Labels       weekly
+Description  count: 3
+             estimate: 20m
+```
+
+No weekday label makes it an "any day" chore; `count: 3` spreads it to
+Mon/Wed/Fri. Nothing uses this, and it's worth knowing why: the days it picks
+are **fixed**, so this is load-spreading, not flexibility. Nothing in the engine
+models "three times a week, whichever days suit".
+
+### 5. Every other week — *Change sheets*
+
+```
+Labels       biweekly · saturday · bedroom
+Description  grace: 4
+
+             estimate: 30m
+```
+
+`biweekly` + a weekday runs every second Saturday. Which Saturday comes from
+`start:` if present, else the `week: even`/`odd` phase, else even. The 4-day
+window means a Wednesday finish still counts as on time.
+
+### 6. Monthly on a day of the month — *Update Monarch*
+
+```
+Labels       monthly · last
+Assignee     Kristal
+Description  estimate: 2h
+
+             grace: 14
+```
+
+`last` lands it on the final day of each month. A fixed **assignee** pins every
+occurrence to Kristal and skips rotation entirely. A fortnight window suits a
+chore whose exact day never mattered.
+
+### 7. Monthly, but it needs somewhere open — *Check investments*
+
+```
+Labels       monthly · middle · weekdays-only · paused
+Assignee     Alex
+Description  estimate: 20m
+             effort: 1
+
+             grace: 14
+
+             **Paused 2026-10-17 — superseded by automation.** …
+             - [ ] review balances across accounts
+```
+
+`middle` is the 15th, and `weekdays-only` nudges it off a weekend — the markets
+are shut on the 15th roughly twice a year. `effort: 1` halves its balance cost:
+twenty minutes, but mindless. `paused` holds it off the board, and the reason is
+written in the body where the next person to wonder will find it.
+
+### 8. Twice a year, in named months — *HVAC filter*
+
+```
+Labels       semi-annually · middle · september · march
+Description  estimate: 5m
+
+             grace: 14
+
+             - [ ] replace filter
+             - [ ] check if we have another filter - if not order replacement
+```
+
+The month labels pick which two months the cycle lands on; without them
+`semi-annually` would default to Jan & Jul. Five minutes of work, but forgetting
+it for a year is expensive — hence a rare cadence with a generous window rather
+than a frequent chore.
+
+### 9. Once a year, shared — *Taxes*
+
+```
+Labels       annually · first · february · both · skip
+Description  grace: 45
+```
+
+`both` puts it under each of you in the digest instead of under Unassigned,
+which is how a genuinely joint chore is expressed — Linear allows only one
+assignee, so leave it empty. `skip` is explicit and matters more here than
+anywhere: an annual chore that got swept would silently skip **the whole year**.
+
+> This one also shows the single live example of the 30-day cap: `45` is
+> **silently read as 30**.
+
+### 10. Rolling, in days — *Brush Nero*
+
+```
+Labels       skip
+Description  every: 3d
+
+             To be done outside. Use curry comb in circular motions …
+```
+
+No frequency label and no weekday: the next one is due three days after the
+**last completion**, so the clock only moves when you actually brush him. Never
+swept, and `✖ not doing it` is not offered. `skip` is explicit because
+`every: 3d` is inside the weekly threshold and would otherwise default to
+`replace`.
+
+### 11. Rolling, in months — *Oil change + regular maintenance*
+
+```
+Labels       (none)
+Assignee     Alex
+Description  every: 6m
+
+             grace: 14
+             estimate: 1h
+             effort: 2
+
+             - [ ] oil + filter
+             - [ ] reset the service light
+             …
+```
+
+`every: 6m` is six calendar months from the last completion — the right shape
+when the gap matters and the date doesn't. `effort: 2` discounts an hour that is
+mostly waiting. *Deep clean bathroom* (`every: 1m`, `grace: 7`) is the same
+pattern at a monthly interval, and one of the eight converted from calendar to
+rolling in Dec 2026.
+
+### 12. Seasonal — *Mow lawn*
+
+```
+Labels       biweekly · saturday · outside · paused
+Assignee     Alex
+Description  week: odd
+             estimate: 45m
+
+             grace: 10
+```
+
+`week: odd` picks which of the two Saturdays. `paused` is the right tool for a
+season whose boundaries move with the weather: you toggle it from Discord
+(`/chores pause chore:Mow lawn`) rather than editing dates. Month labels
+(`april`…`october`) would also work and need no intervention, but can't be
+nudged when spring comes late.
+
+### A note on `grace:` vs `window:`
+
+Most live templates still say `grace:`. They behave identically — same regex,
+same field — so there is nothing to fix urgently; `window:` is just the honest
+name. Rename as you touch them.
 
 ---
 

@@ -1856,12 +1856,18 @@ function summarizeTemplate(t) {
     rawLabels: (t.labels?.nodes || []).map((l) => l.name),
     parsedCadence: config.cadence || null,
     // Resolved miss policy: "replace" archives an unfinished overdue copy on the
-    // Monday sweep; "skip" leaves it standing until completed. Defaults from the
+    // DAILY sweep; "skip" leaves it standing until completed. Defaults from the
     // cadence (weekly-or-more-frequent is forgiven, rarer stands), so `source`
     // tells you whether a label set this or it fell out of the schedule.
     onMiss: config.onExisting || defaultOnMiss(chore),
     onMissSource: config.onExisting ? "label" : "default (cadence)",
-    sweptWhenOverdue: (config.onExisting || defaultOnMiss(chore)) === "replace",
+    // A ROLLING chore is never swept whatever its policy says (the sweep bails
+    // on `c.rolling` before reading it), so reporting the raw policy here was a
+    // lie: `Litterbox` (every: 2d, no on-miss label -> `replace` by cadence)
+    // showed as swept and was grouped under sweptWhenMissed in the inventory,
+    // which is the one place this field exists to be trusted.
+    sweptWhenOverdue:
+      !chore.rolling && (config.onExisting || defaultOnMiss(chore)) === "replace",
     // Who owns it: a template assignee pins every occurrence; `assign:` pins
     // only the weekdays listed (the rest rotate). Both make the title
     // hand-managed, so /chores reshuffle and weight leave it alone.

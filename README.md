@@ -253,6 +253,13 @@ Optional description directives (parsed, then stripped from the copied body):
 
 Every other label (e.g. `kitchen`) is copied onto the spawned chore.
 
+> **Worked examples of every kind of chore** — weekly, multi-day, biweekly,
+> monthly, business-day-only, semi-annual, annual, rolling, paired, split by
+> weekday and seasonal — are in
+> [FEATURES.md → Cookbook](FEATURES.md#cookbook--one-of-every-kind), each copied
+> verbatim from a real template, alongside a *when to use it* note for every
+> label and directive.
+
 ### Calendar vs rolling
 
 Two kinds of chore, and the difference is whether a weekday label is present:

@@ -11,6 +11,8 @@ import {
   defaultOnMiss,
   localDate,
   localHour,
+  scheduleFromConfig,
+  parseDescriptionConfig,
 } from "../src/recurring.js";
 
 // Noon UTC is mid-morning Eastern, so the calendar day is unambiguous either
@@ -225,4 +227,30 @@ test("the leisure backstop lands the previous evening, not the same morning", ()
   // it closes the day that is ending.
   assert.equal(localHour(new Date("2026-12-25T02:00:00Z")), 21);
   assert.equal(localDate(new Date("2026-12-25T02:00:00Z")).ymd, "2026-12-24");
+});
+
+// --- rolling beats the miss policy ------------------------------------------
+// A frequent rolling chore resolves to `replace` by cadence, but the sweep
+// bails on `c.rolling` before it ever reads the policy. The two disagreeing is
+// normal, so anything REPORTING whether a chore is swept has to account for
+// rolling itself -- /describe's sweptWhenOverdue did not, and filed Litterbox
+// (every: 2d) under "swept when missed" in the inventory.
+
+test("a frequent rolling chore defaults to replace but is still never swept", () => {
+  const descCfg = parseDescriptionConfig("every: 2d");
+  const shape = scheduleFromConfig({ cadence: "interval" }, descCfg);
+  assert.equal(shape.rolling, true, "no weekday label + an interval is rolling");
+  assert.equal(
+    defaultOnMiss({ cadence: "interval", intervalDays: descCfg.intervalDays }),
+    "replace",
+    "and a 2-day interval is inside the weekly threshold, so the DEFAULT is replace",
+  );
+});
+
+test("weekday labels keep an interval chore on the calendar", () => {
+  const shape = scheduleFromConfig(
+    { cadence: "weekly", days: ["monday"] },
+    parseDescriptionConfig("every: 2d"),
+  );
+  assert.equal(shape.rolling, false, "a weekday label means the calendar decides");
 });
