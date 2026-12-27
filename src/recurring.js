@@ -331,9 +331,6 @@ function matchMembers(spec, users) {
   return ids;
 }
 
-// Current date in America/New_York (Eastern). Computing the day in local time
-// (not UTC) means weekday / day-of-month / week-phase / due dates reflect the
-// household's actual calendar day no matter when the UTC cron fires. DST-safe.
 // The hour of the day in Eastern, 0-23. Cloudflare cron is UTC and has no idea
 // daylight saving exists, so a single UTC trigger cannot hold a fixed local
 // time: "0 10 * * *" was 6am through the summer and silently became 5am on
@@ -351,6 +348,9 @@ export function localHour(now) {
   return +parts.find((x) => x.type === "hour").value % 24;
 }
 
+// Current date in America/New_York (Eastern). Computing the day in local time
+// (not UTC) means weekday / day-of-month / week-phase / due dates reflect the
+// household's actual calendar day no matter when the UTC cron fires. DST-safe.
 export function localDate(now) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/New_York",
