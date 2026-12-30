@@ -52,7 +52,10 @@ export async function ensureWatchSchema(env) {
   schemaReady = true;
 }
 
-export const WATCH_STATUSES = ["queued", "watching", "watched", "dropped"];
+// No "watching" state. A film is watched in one sitting, so an in-progress
+// status was one nobody would ever set -- it only added a button whose
+// meaning you had to stop and think about.
+export const WATCH_STATUSES = ["queued", "watched", "dropped"];
 
 // --- adding ----------------------------------------------------------------
 
@@ -268,7 +271,7 @@ export async function watchCounts(env) {
   const { results } = await env.DB.prepare(
     `SELECT status, COUNT(*) AS n FROM watchlist GROUP BY status`,
   ).all();
-  const out = { queued: 0, watching: 0, watched: 0, dropped: 0 };
+  const out = { queued: 0, watched: 0, dropped: 0 };
   for (const r of results || []) out[r.status] = r.n;
   return out;
 }
@@ -286,7 +289,7 @@ export async function setWatchStatus(env, id, status, by, now) {
   const at = (now || new Date()).toISOString();
   // Going BACK to queued clears the resolution, so a mis-click doesn't leave a
   // "watched by Alex" stamp on something sitting in the queue.
-  const resolved = status === "queued" || status === "watching" ? null : at;
+  const resolved = status === "queued" ? null : at;
   const who = resolved ? by || null : null;
   await env.DB.prepare(
     `UPDATE watchlist SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?`,
@@ -336,15 +339,13 @@ export function renderWatchlist(rows, { counts, now = new Date(), limit = 15 } =
   const shown = rows.slice(0, limit);
   const head =
     `\u{1f3ac} **Watchlist** \u2014 ${counts?.queued ?? rows.length} queued` +
-    (counts?.watching ? ` \u00b7 ${counts.watching} in progress` : "") +
     (counts?.watched ? ` \u00b7 ${counts.watched} watched` : "");
   const lines = shown.map((r, i) => {
     const icon = KIND_ICON[r.kind] || "\u2022";
     const name = r.url ? `[${r.title}](${r.url})` : r.title;
     const meta = [r.added_by, waitedLabel(r.added_at, now)].filter(Boolean).join(", ");
     const tail = meta ? ` \u2014 ${meta}` : "";
-    const mark = r.status === "watching" ? " \u25b6\ufe0f" : "";
-    return `\`${String(i + 1).padStart(2)}\` ${icon} ${name}${tail}${mark}`;
+    return `\`${String(i + 1).padStart(2)}\` ${icon} ${name}${tail}`;
   });
   const more = rows.length > shown.length ? [`\n_+${rows.length - shown.length} more._`] : [];
   return [head, "", ...lines, ...more].join("\n");
@@ -790,4 +791,56 @@ export async function removePanel(env, opts = {}) {
   }
   await setPanelId(env, channelId, null);
   return { removed };
+}
+
+// --- Letterboxd export -------------------------------------------------------
+// Letterboxd's API is request-only, and they say plainly they are "not granting
+// access for ... private or personal projects" or "LLM or GPT-related use" --
+// a two-person household watchlist is both, so there is no API path here and
+// applying would waste everyone's time.
+//
+// What they DO support is CSV import, straight to your watchlist, to a list, or
+// to your account as diary entries. And the format matches on `imdbID`, which
+// is already what gets pulled out of the links people paste, so nothing has to
+// be matched by title guesswork.
+//
+// Their escaping is NOT RFC 4180: the docs say to escape a quote inside a quoted
+// string "by prefixing them with a backslash", not by doubling it. Writing this
+// the usual way produces a file that imports subtly wrong.
+export function csvCell(value) {
+  const v = value == null ? "" : String(value);
+  if (!/[",\n\r]/.test(v)) return v;
+  return `"${v.replace(/"/g, '\\"')}"`;
+}
+
+// Titles are stored as "Digger (2026)" because that is what reads well in
+// Discord. Letterboxd matches better with the year in its own column, so split
+// it back out -- and only when it really is a trailing 4-digit year.
+export function splitTitleYear(title) {
+  const m = String(title || "").match(/^(.*?)\s*\((\d{4})\)\s*$/);
+  if (!m) return { title: String(title || "").trim(), year: null };
+  return { title: m[1].trim(), year: m[2] };
+}
+
+// `kind` decides which of Letterboxd's three importers the file is for:
+//   watchlist -> things still queued, no dates
+//   diary     -> things watched, with the date they were marked done
+export function letterboxdCsv(rows, { kind = "watchlist" } = {}) {
+  const diary = kind === "diary";
+  const header = diary
+    ? ["imdbID", "Title", "Year", "WatchedDate"]
+    : ["imdbID", "Title", "Year"];
+  const lines = [header.join(",")];
+  for (const r of rows) {
+    const { title, year } = splitTitleYear(r.title);
+    const imdb = imdbIdFromUrl(r.url) || "";
+    // A row with neither an id nor a title cannot be matched by Letterboxd, so
+    // it would import as a silent no-op. Leave it out rather than pad the file.
+    if (!imdb && !title) continue;
+    const cells = [csvCell(imdb), csvCell(title), csvCell(year || "")];
+    if (diary) cells.push(csvCell((r.resolved_at || r.added_at || "").slice(0, 10)));
+    lines.push(cells.join(","));
+  }
+  // Trailing newline: some importers drop a final row without one.
+  return lines.join("\n") + "\n";
 }

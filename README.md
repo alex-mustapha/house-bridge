@@ -378,6 +378,8 @@ the real value** — it guards every mutating endpoint above.
 | `GET /watchlist[?show=queued\|watching\|watched\|dropped]` | The watchlist page. Keyless to read; add `&key=` to get the action buttons. |
 | `POST /watchlist/act?key=` | `{"id":"...","to":"watching\|watched\|dropped\|skip"}` — what the page's buttons call. |
 | `GET /watch-sync?key=` | Pull new `#watchlist` posts now. Add `&backfill=1&limit=100` to import history. |
+| `GET /watchlist.csv?key=[&kind=diary]` | Letterboxd-format CSV — the queue, or `kind=diary` for what has been watched, with dates. |
+| `GET /watch-panel?key=` | (Re)post the sticky panel. `&remove=1` takes it down, `&drop=<id>` clears strays. |
 | `GET /dashboard[?range=7\|30\|90\|365]` | Stats dashboard. Add `&user=<name>` for that person's private leisure panel — the shared link omits it entirely. |
 | `GET /cal/alex.ics` · `/cal/kristal.ics` · `/cal/unassigned.ics` | Calendar subscription feeds. |
 
@@ -431,6 +433,7 @@ issue involved.
 | `/watch` | The queue, oldest first, with buttons on the top item: ▶️ watching · ✅ watched · ⏭️ not tonight · ✖️ drop. |
 | `/watch add title: [url:] [kind:]` | Add by name. A link pasted into `title:` is used as the link. |
 | `/watch next` | Just the top item. |
+| `/watch random` | A random pick, for when the top of the queue is not it. |
 | `/watch list show:` | The watched / dropped / in-progress lists. |
 
 Page at `/watchlist`. Titles are fetched from the page when you give only a

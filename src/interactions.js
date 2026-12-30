@@ -1504,13 +1504,7 @@ export function watchButtons(item) {
     {
       type: 1,
       components: [
-        { type: 2, style: 3, label: tag("Watching"), emoji: { name: "\u25b6\ufe0f" }, custom_id: `w:watching:${item.id}` },
-        { type: 2, style: 1, label: tag("Watched"), emoji: { name: "\u2705" }, custom_id: `w:watched:${item.id}` },
-      ],
-    },
-    {
-      type: 1,
-      components: [
+        { type: 2, style: 3, label: tag("Watched"), emoji: { name: "\u2705" }, custom_id: `w:watched:${item.id}` },
         { type: 2, style: 2, label: tag("Not tonight"), emoji: { name: "\u23ed\ufe0f" }, custom_id: `w:skip:${item.id}` },
         { type: 2, style: 4, label: tag("Drop"), emoji: { name: "\u2716\ufe0f" }, custom_id: `w:dropped:${item.id}` },
       ],

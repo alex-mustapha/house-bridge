@@ -68,7 +68,7 @@ import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
 import { renderWidgetPage } from "./widgetpage.js";
 import { renderWatchPage } from "./watchpage.js";
-import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel, restickPanel, removePanel, setPanelId } from "./watchlist.js";
+import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel, restickPanel, removePanel, setPanelId, letterboxdCsv } from "./watchlist.js";
 import { recordLeisure, autoLogLeisure } from "./leisure.js";
 import { choreMarks } from "./marks.js";
 
@@ -841,6 +841,25 @@ async function handleRequest(request, env, ctx) {
     // happens by itself whenever someone posts; this is for the first one, and
     // for putting it back if it gets deleted. `?remove=1` takes it down for
     // good, `&drop=<id>,<id>` clears strays.
+    // Letterboxd-format CSV. `?kind=diary` exports what has been WATCHED, with
+    // dates, which is what turns the house list into a Letterboxd profile
+    // rather than just a backlog.
+    if (url.pathname === "/watchlist.csv") {
+      if (!authed(url, env)) return new Response("Not found", { status: 404 });
+      const kind = url.searchParams.get("kind") === "diary" ? "diary" : "watchlist";
+      const rows = await listWatch(env, {
+        status: kind === "diary" ? "watched" : "queued",
+        limit: 5000,
+      });
+      return new Response(letterboxdCsv(rows, { kind }), {
+        headers: {
+          // UTF-8 is required by their importer.
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="letterboxd-${kind}.csv"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     if (url.pathname === "/watch-panel") {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
       const channel = url.searchParams.get("channel") || env.WATCHLIST_CHANNEL_ID;

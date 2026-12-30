@@ -219,7 +219,6 @@ export const COMMANDS = [
             required: false,
             choices: [
               { name: "Queued", value: "queued" },
-              { name: "In progress", value: "watching" },
               { name: "Watched", value: "watched" },
               { name: "Dropped", value: "dropped" },
               { name: "Everything", value: "all" },

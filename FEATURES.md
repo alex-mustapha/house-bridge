@@ -253,6 +253,44 @@ than degrade.
 > the URL in `<…>`, so the text stays safe if it is reused where the flag is not
 > set.
 
+### Letterboxd
+
+**There is no API path.** Letterboxd's API is request-only and they state plainly
+they are "not granting access for… private or personal projects" or "LLM or
+GPT-related use" — a two-person household watchlist is both, so applying would
+waste everyone's time.
+
+What they *do* support is **CSV import**, straight to your watchlist, to a list,
+or to your account as diary entries. Two exports:
+
+| | |
+|---|---|
+| `GET /watchlist.csv?key=` | What is still queued — import at [letterboxd.com/watchlist](https://letterboxd.com/watchlist/) |
+| `GET /watchlist.csv?key=&kind=diary` | What has been **watched**, with dates — import at [letterboxd.com/import](https://letterboxd.com/import/) |
+
+The diary export is what turns the house list into a Letterboxd *profile* rather
+than just a backlog: every item marked watched becomes a dated diary entry.
+
+Both carry **`imdbID`**, which is already extracted from the links people paste,
+so nothing is matched by title guesswork. Year is split out of the stored title
+(`Digger (2026)` → `Digger` + `2026`) because Letterboxd matches better with it
+in its own column — and only when it really is a trailing four-digit year, so
+`Alien (Director's Cut)` keeps its name.
+
+> [!WARNING]
+> Letterboxd's escaping is **not RFC 4180**. Their docs say to escape a quote
+> inside a quoted string "by prefixing them with a backslash", not by doubling
+> it — so every standard CSV library writes a file that imports subtly wrong.
+> `csvCell` does it their way, and a test asserts the doubled form is *not*
+> produced.
+
+### No "watching" state
+
+Removed. A film is watched in one sitting, so an in-progress status was one
+nobody would ever set — it only added a button whose meaning you had to stop and
+think about. The states are **queued → watched / dropped**, and `setWatchStatus`
+rejects anything else so it cannot creep back in as data.
+
 ### How new posts get picked up
 
 Discord has **no HTTP event for channel messages**: its webhook events cover app

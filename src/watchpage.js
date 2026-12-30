@@ -52,7 +52,6 @@ const STYLE = [
 
 const TABS = [
   ["queued", "Queue"],
-  ["watching", "Watching"],
   ["watched", "Watched"],
   ["dropped", "Dropped"],
 ];
@@ -81,8 +80,7 @@ export function renderWatchPage(rows, { status = "queued", counts = {}, key = ""
           const acts =
             key && status === "queued"
               ? '<div class="acts">' +
-                '<button class="go" data-id="' + esc(r.id) + '" data-to="watching">Watching</button>' +
-                '<button data-id="' + esc(r.id) + '" data-to="watched">Watched</button>' +
+                '<button class="go" data-id="' + esc(r.id) + '" data-to="watched">Watched</button>' +
                 '<button data-id="' + esc(r.id) + '" data-to="skip">Not tonight</button>' +
                 '<button data-id="' + esc(r.id) + '" data-to="dropped">Drop</button>' +
                 "</div>"

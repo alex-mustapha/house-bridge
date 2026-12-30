@@ -41,7 +41,7 @@ test("a card with no link does not render empty brackets", () => {
 test("every button names the item it acts on", () => {
   const rows = watchButtons(item());
   const labels = rows.flatMap((r) => r.components.map((c) => c.label));
-  assert.equal(labels.length, 4);
+  assert.equal(labels.length, 3);
   for (const l of labels) {
     assert.match(l, /Brotherhood of the Wolf/, l);
   }
@@ -49,12 +49,7 @@ test("every button names the item it acts on", () => {
 
 test("every button carries that item's id", () => {
   const ids = watchButtons(item()).flatMap((r) => r.components.map((c) => c.custom_id));
-  assert.deepEqual(ids, [
-    "w:watching:abc-123",
-    "w:watched:abc-123",
-    "w:skip:abc-123",
-    "w:dropped:abc-123",
-  ]);
+  assert.deepEqual(ids, ["w:watched:abc-123", "w:skip:abc-123", "w:dropped:abc-123"]);
 });
 
 test("a long title is trimmed but the verb always survives", () => {
@@ -64,7 +59,7 @@ test("a long title is trimmed but the verb always survives", () => {
   for (const row of long) {
     for (const b of row.components) {
       assert.ok(b.label.length <= 80, `${b.label.length} chars`);
-      assert.match(b.label, /^(Watching|Watched|Not tonight|Drop) \u00b7 /, b.label);
+      assert.match(b.label, /^(Watched|Not tonight|Drop) \u00b7 /, b.label);
     }
   }
 });
@@ -129,7 +124,7 @@ test("a rerollable card still fits Discord's 5-row cap", () => {
 test("the reroll does not lose the act buttons for the shown item", () => {
   const rolled = watchCard(item(), { random: true });
   const ids = rolled.components.flatMap((r) => r.components.map((x) => x.custom_id));
-  for (const want of ["w:watching:abc-123", "w:watched:abc-123", "w:skip:abc-123", "w:dropped:abc-123"]) {
+  for (const want of ["w:watched:abc-123", "w:skip:abc-123", "w:dropped:abc-123"]) {
     assert.ok(ids.includes(want), want);
   }
 });

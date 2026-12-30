@@ -139,14 +139,17 @@ test("counts are reported per status", async () => {
   const b = await mod.addWatch(env, { title: "B", now: days(1) });
   await mod.addWatch(env, { title: "C", now: days(2) });
   await mod.setWatchStatus(env, a.row.id, "watched", "Alex", days(3));
-  await mod.setWatchStatus(env, b.row.id, "watching", "Alex", days(3));
-  assert.deepEqual(await mod.watchCounts(env), { queued: 1, watching: 1, watched: 1, dropped: 0 });
+  await mod.setWatchStatus(env, b.row.id, "dropped", "Alex", days(3));
+  assert.deepEqual(await mod.watchCounts(env), { queued: 1, watched: 1, dropped: 1 });
 });
 
 test("an unknown status is refused rather than written", async () => {
   const { env, mod } = await freshEnv();
   const a = await mod.addWatch(env, { title: "A", now: days(0) });
-  await assert.rejects(() => mod.setWatchStatus(env, a.row.id, "finished", "Alex"), /bad status/);
+  // "watching" was removed deliberately; it must not quietly come back as data.
+  for (const bad of ["finished", "watching", "in-progress"]) {
+    await assert.rejects(() => mod.setWatchStatus(env, a.row.id, bad, "Alex"), /bad status/, bad);
+  }
   assert.equal((await mod.getWatch(env, a.row.id)).status, "queued");
 });
 
