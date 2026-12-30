@@ -191,6 +191,25 @@ export function hostLabel(url) {
   return n.split("/")[0];
 }
 
+// "imdb.com" is a useless thing to call a film. When a title cannot be resolved,
+// keep the IMDb id instead: it still identifies the thing, it survives a retry,
+// and it is obvious to a human that it needs fixing. Wikidata's P345 coverage
+// has real holes -- it had nothing for tt1255953 or tt18382850 -- and IMDb
+// itself serves bots a 202 with an empty body, so a failure here is normal
+// rather than exceptional.
+export function fallbackTitle(url) {
+  return imdbIdFromUrl(url) || hostLabel(url) || null;
+}
+
+// A title that is really a placeholder, so a later sync can have another go.
+// Wikidata gains entries over time, so a retry is not futile.
+export function isUnresolvedTitle(title, url) {
+  const t = String(title || "").trim();
+  if (!t) return true;
+  if (/^tt\d+$/.test(t)) return true;
+  return !!url && t === hostLabel(url);
+}
+
 // Add one item. Returns { added, row, duplicate } -- `duplicate` is the row it
 // matched, so the caller can say "already in the queue, added 3 weeks ago by
 // Kristal" instead of silently doing nothing.
@@ -198,7 +217,7 @@ export async function addWatch(env, { title, url, kind, addedBy, note, now }) {
   await ensureWatchSchema(env);
   const at = (now || new Date()).toISOString();
   const norm = normalizeUrl(url);
-  const clean = cleanTitle(title) || hostLabel(url) || null;
+  const clean = cleanTitle(title) || fallbackTitle(url);
   if (!clean) return { added: false, row: null, duplicate: null, reason: "no title" };
 
   // Dedup on the normalized link where there is one, else on the title. An
@@ -523,6 +542,16 @@ export async function syncWatchChannel(env, opts = {}) {
     if (msgs.length) await setCursor(env, channelId, msgs[0].id, now);
     return { ...out, initialized: true, cursorSetTo: msgs[0]?.id || null };
   }
+  // Retry unresolved titles BEFORE the quiet-channel return below. Hanging this
+  // off new arrivals was the wrong way round: a title fails to resolve and then
+  // nothing new is posted for days, which is exactly when the retry is wanted
+  // and exactly when it would never have run.
+  try {
+    out.retitled = (await retryTitles(env, { fetchImpl, limit: 3 })).fixed;
+  } catch {
+    out.retitled = [];
+  }
+
   if (!msgs.length) return out;
 
   // Always sort ascending ourselves and advance the cursor only as far as we
@@ -564,7 +593,7 @@ export async function syncWatchChannel(env, opts = {}) {
         titleFetches++;
         title = (await titleFromUrl(item.url, fetchImpl)) || "";
       }
-      if (!title) title = hostLabel(item.url) || null;
+      if (!title) title = fallbackTitle(item.url);
       if (!title) {
         out.skipped++;
         continue;
@@ -639,7 +668,7 @@ export async function backfillWatchChannel(env, opts = {}) {
           titleFetches++;
           title = (await titleFromUrl(item.url, fetchImpl)) || "";
         }
-        if (!title) title = hostLabel(item.url) || null;
+        if (!title) title = fallbackTitle(item.url);
         if (!title) {
           out.skipped++;
           continue;
@@ -850,4 +879,39 @@ export function letterboxdCsv(rows, { kind = "watchlist" } = {}) {
   }
   // Trailing newline: some importers drop a final row without one.
   return lines.join("\n") + "\n";
+}
+
+// Have another go at rows whose title never resolved. Capped hard: each row is
+// one or two subrequests and a Worker invocation gets 50, so this must never be
+// the thing that blows the budget -- and an IMDb row costs TWO, since it tries
+// Wikidata and then falls through to a page scrape, so the real ceiling is 2x
+// this cap. Runs on sync, which is every 5 minutes, so
+// even a cap of 3 clears a backlog quickly.
+export async function retryTitles(env, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const limit = opts.limit ?? 3;
+  await ensureWatchSchema(env);
+  const rows = (
+    await env.DB.prepare(
+      `SELECT id, title, url FROM watchlist
+       WHERE url IS NOT NULL AND status = 'queued'
+       ORDER BY queued_at LIMIT 40`,
+    ).all()
+  ).results || [];
+  const stale = rows.filter((r) => isUnresolvedTitle(r.title, r.url)).slice(0, limit);
+  const fixed = [];
+  for (const r of stale) {
+    let got = null;
+    try {
+      got = await titleFromUrl(r.url, fetchImpl);
+    } catch {
+      got = null;
+    }
+    // Only write a title that is actually better than what is there.
+    if (got && !isUnresolvedTitle(got, r.url) && got !== r.title) {
+      await env.DB.prepare("UPDATE watchlist SET title = ? WHERE id = ?").bind(got, r.id).run();
+      fixed.push({ id: r.id, was: r.title, now: got });
+    }
+  }
+  return { checked: stale.length, fixed };
 }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeUrl, firstUrl, cleanTitle, titleFromUrl, hostLabel,
-  waitedLabel, renderWatchlist,
+  waitedLabel, renderWatchlist, fallbackTitle, isUnresolvedTitle,
 } from "../src/watchlist.js";
 
 // --- link identity ----------------------------------------------------------
@@ -203,4 +203,35 @@ test("IMDb's empty 202 is not mistaken for a title", async () => {
       ? { ok: true, json: async () => ({ results: { bindings: [] } }) }
       : { ok: true, text: async () => "" };
   assert.equal(await titleFromUrl("https://www.imdb.com/title/tt9/", fake), null);
+});
+
+// --- unresolved titles -------------------------------------------------------
+// "imdb.com" is a useless thing to call a film, and it is a real outcome:
+// Wikidata's P345 coverage has holes (nothing for tt1255953 or tt18382850) and
+// IMDb serves bots a 202 with an empty body, so resolution failing is normal.
+
+test("an unresolved IMDb link keeps its id, not the hostname", () => {
+  assert.equal(fallbackTitle("https://www.imdb.com/title/tt18382850/"), "tt18382850");
+  assert.equal(fallbackTitle("https://www.imdb.com/title/tt1255953/?ref_=chttp_t_8"), "tt1255953");
+});
+
+test("a non-IMDb link still falls back to the host", () => {
+  assert.equal(fallbackTitle("https://www.netflix.com/title/81234"), "netflix.com");
+});
+
+test("a placeholder title is recognised so it can be retried", () => {
+  const u = "https://www.imdb.com/title/tt18382850/";
+  assert.equal(isUnresolvedTitle("tt18382850", u), true);
+  assert.equal(isUnresolvedTitle("imdb.com", u), true);
+  assert.equal(isUnresolvedTitle("", u), true);
+  assert.equal(isUnresolvedTitle("   ", u), true);
+});
+
+test("a real title is never mistaken for a placeholder", () => {
+  const u = "https://www.imdb.com/title/tt18382850/";
+  assert.equal(isUnresolvedTitle("Incendies (2010)", u), false);
+  assert.equal(isUnresolvedTitle("The Chair Company", u), false);
+  // A film actually called something tt-ish is vanishingly unlikely, but a
+  // title merely containing an id-like word must not count.
+  assert.equal(isUnresolvedTitle("tt Goes to Town", u), false);
 });

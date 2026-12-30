@@ -508,3 +508,37 @@ test("the silent flag survives the trip to Discord", async () => {
   assert.ok(body, "nothing was posted");
   assert.equal(body.flags & (1 << 12), 1 << 12, "posted without the silent flag");
 });
+
+test("unresolved titles are retried even when the channel is quiet", async () => {
+  // The first version of this hung the retry off new arrivals, which is exactly
+  // backwards: a title fails, then nobody posts for days, and the retry never
+  // runs during the whole period it is wanted.
+  const { env, mod } = await freshEnv();
+  await mod.addWatch(env, {
+    title: "tt1255953",
+    url: "https://www.imdb.com/title/tt1255953/",
+    now: new Date(),
+  });
+  await mod.setCursor(env, "chan", "9999999999999999999");
+
+  const api = async (url) => {
+    if (String(url).includes("/messages")) return { ok: true, json: async () => [] };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ results: { bindings: [] } }),
+      text: async () => '<meta property="og:title" content="Incendies (2010)">',
+    };
+  };
+  const out = await mod.syncWatchChannel(env, {
+    channelId: "chan",
+    token: "t",
+    fetchImpl: api,
+  });
+
+  assert.equal(out.scanned, 0, "channel should be quiet");
+  assert.deepEqual(
+    (out.retitled || []).map((r) => r.now),
+    ["Incendies (2010)"],
+  );
+});

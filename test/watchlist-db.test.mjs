@@ -39,6 +39,17 @@ async function freshEnv() {
 const T0 = new Date("2026-12-01T12:00:00Z");
 const days = (n) => new Date(T0.getTime() + n * 86400000);
 
+// A fetch that answers any page with one og:title, so retryTitles can be driven
+// without touching the network.
+function fakeTitle(title) {
+  return async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ results: { bindings: [] } }),
+    text: async () => `<meta property="og:title" content="${title}">`,
+  });
+}
+
 test("the queue comes back oldest first", async () => {
   const { env, mod } = await freshEnv();
   await mod.addWatch(env, { title: "Third", now: days(2) });
@@ -165,4 +176,76 @@ test("removing an item takes it out entirely", async () => {
   const a = await mod.addWatch(env, { title: "A", now: days(0) });
   await mod.removeWatch(env, a.row.id);
   assert.equal(await mod.getWatch(env, a.row.id), null);
+});
+
+// --- retrying titles ---------------------------------------------------------
+
+test("a retry fixes a placeholder title", async () => {
+  const { env, mod } = await freshEnv();
+  const u = "https://www.imdb.com/title/tt1255953/";
+  await mod.addWatch(env, { title: "tt1255953", url: u, now: days(0) });
+  const out = await mod.retryTitles(env, { fetchImpl: fakeTitle("Incendies (2010)") });
+  assert.equal(out.checked, 1);
+  assert.deepEqual(
+    out.fixed.map((f) => f.now),
+    ["Incendies (2010)"],
+  );
+  const rows = await mod.listWatch(env, { status: "queued" });
+  assert.equal(rows[0].title, "Incendies (2010)");
+});
+
+test("a retry leaves a real title alone and costs nothing", async () => {
+  const { env, mod } = await freshEnv();
+  let calls = 0;
+  await mod.addWatch(env, {
+    title: "Memories of Murder (2005)",
+    url: "https://www.imdb.com/title/tt0353969/",
+    now: days(0),
+  });
+  const out = await mod.retryTitles(env, {
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("should not be called");
+    },
+  });
+  assert.equal(out.checked, 0);
+  assert.equal(calls, 0, "a resolved row must not cost a subrequest");
+});
+
+test("a retry that resolves to nothing better does not overwrite", async () => {
+  // The id is more useful than the hostname, so a scrape that only yields
+  // "imdb.com" must not win.
+  const { env, mod } = await freshEnv();
+  const u = "https://www.imdb.com/title/tt1255953/";
+  await mod.addWatch(env, { title: "tt1255953", url: u, now: days(0) });
+  const out = await mod.retryTitles(env, { fetchImpl: fakeTitle("imdb.com") });
+  assert.equal(out.fixed.length, 0);
+  assert.equal((await mod.listWatch(env, { status: "queued" }))[0].title, "tt1255953");
+});
+
+test("the retry is capped so it cannot blow the subrequest budget", async () => {
+  // A Worker invocation gets 50 subrequests; this runs inside the sync, which
+  // already spends some, so it must never scale with the size of the backlog.
+  const { env, mod } = await freshEnv();
+  for (let i = 0; i < 10; i += 1) {
+    await mod.addWatch(env, {
+      title: `tt000000${i}`,
+      url: `https://www.imdb.com/title/tt000000${i}/`,
+      now: days(i),
+    });
+  }
+  let calls = 0;
+  const out = await mod.retryTitles(env, {
+    limit: 3,
+    fetchImpl: async (...a) => {
+      calls += 1;
+      return fakeTitle("Resolved (2020)")(...a);
+    },
+  });
+  assert.equal(out.checked, 3);
+  // Two subrequests per row, not one: an IMDb link tries Wikidata first and
+  // then falls through to scraping the page. So the real ceiling is 2x the cap,
+  // which is what has to stay clear of the 50-subrequest budget.
+  assert.ok(calls <= 6, `made ${calls} requests, expected at most 6`);
+  assert.ok(calls >= 3, `made only ${calls} requests`);
 });
