@@ -377,6 +377,8 @@ the real value** — it guards every mutating endpoint above.
 | `GET /widget?user=Alex` | Styled auto-refreshing page for "Add to Home Screen". |
 | `GET /watchlist[?show=queued\|watching\|watched\|dropped]` | The watchlist page. Keyless to read; add `&key=` to get the action buttons. |
 | `POST /watchlist/act?key=` | `{"id":"...","to":"watching\|watched\|dropped\|skip"}` — what the page's buttons call. |
+| `GET /watch-sync?key=` | Pull new `#watchlist` posts now. Add `&backfill=1&limit=100` to import history. |
+| `GET /watch-panel?key=` | Post + pin the button panel in `#watchlist`. One-off. |
 | `GET /dashboard[?range=7\|30\|90\|365]` | Stats dashboard. Add `&user=<name>` for that person's private leisure panel — the shared link omits it entirely. |
 | `GET /cal/alex.ics` · `/cal/kristal.ics` · `/cal/unassigned.ics` | Calendar subscription feeds. |
 
@@ -425,7 +427,8 @@ issue involved.
 
 | Command | What it does |
 |---|---|
-| **right-click a message → Apps → Add to watchlist** | Queues the link in that message. The main way in — keep pasting links in the channel as usual. |
+| **post in `#watchlist`** | Queued automatically — a link, a typed title, or several of either. Nothing to click. |
+| **right-click a message → Apps → Add to watchlist** | For a link posted in some *other* channel. |
 | `/watch` | The queue, oldest first, with buttons on the top item: ▶️ watching · ✅ watched · ⏭️ not tonight · ✖️ drop. |
 | `/watch add title: [url:] [kind:]` | Add by name. A link pasted into `title:` is used as the link. |
 | `/watch next` | Just the top item. |
@@ -437,8 +440,13 @@ queue position but not `added_at`**, so the list keeps showing how long
 something has really been waiting. Full detail in
 [FEATURES.md → Watchlist](FEATURES.md#-watchlist-standalone).
 
-> The Worker cannot passively read the channel (no gateway connection), so new
-> links are not ingested automatically — the right-click is the mechanism.
+Also `/watch-panel?key=` to post + pin a message in `#watchlist` with
+**What's next** / **Show the queue** buttons (they never expire; pinning needs
+*Manage Messages*).
+
+> Needs Discord's **Message Content** privileged intent (Bot → Privileged
+> Gateway Intents). Without it Discord returns messages with empty `content` and
+> the poll finds nothing — `/watch sync` reports that case explicitly.
 
 ## Discord slash commands
 

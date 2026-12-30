@@ -43,7 +43,7 @@ import { flagChoreDetail, clearChoreDetail } from "./db.js";
 import {
   addWatch, listWatch, watchCounts, getWatch, setWatchStatus, skipWatch,
   renderWatchlist, firstUrl, titleFromUrl, hostLabel, waitedLabel, KIND_ICON,
-  syncWatchChannel, backfillWatchChannel,
+  syncWatchChannel, backfillWatchChannel, panelPayload,
 } from "./watchlist.js";
 
 const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -1636,6 +1636,48 @@ async function watchFromMessage(interaction, env, ctx) {
 
 async function watchComponent(interaction, env, ctx) {
   const [, action, id] = (interaction.data?.custom_id || "").split(":");
+
+  // The pinned panel's buttons. These answer EPHEMERALLY and leave the pinned
+  // message untouched -- the channel is where links get pasted, so the bot
+  // answering into it would bury the thing the channel is for. Everyone can
+  // press them and each sees their own reply.
+  if (action === "panel") {
+    ctx?.waitUntil?.(
+      (async () => {
+        try {
+          if (id === "next") {
+            await syncWatchChannel(env).catch(() => {});
+            const rows = await listWatch(env, { status: "queued", limit: 1 });
+            if (!rows.length) {
+              await editInteractionReply(interaction, { content: "\u{1f3ac} Nothing queued." });
+              return;
+            }
+            const t = rows[0];
+            const icon = KIND_ICON[t.kind] || "\u{1f3ac}";
+            await editInteractionReply(interaction, {
+              content:
+                `${icon} **${t.title}**${t.url ? `\n${t.url}` : ""}\n` +
+                `_Waiting since ${waitedLabel(t.added_at)}` +
+                `${t.added_by ? `, added by ${t.added_by}` : ""}._`,
+              components: watchButtons(t),
+            });
+            return;
+          }
+          const payload = await watchListPayload(env, "queued", { sync: true });
+          await editInteractionReply(interaction, payload);
+        } catch (e) {
+          console.error("watch panel failed:", e);
+          await editInteractionReply(interaction, {
+            content: `\u26a0\ufe0f That didn't work: ${(e?.message || "").slice(0, 200)}`,
+          });
+        }
+      })(),
+    );
+    // Type 5 with the ephemeral flag: a NEW private reply, so the pinned
+    // message is never edited and stays where it is.
+    return { type: 5, data: { flags: EPHEMERAL } };
+  }
+
   const by = watchActor(env, interaction);
   ctx?.waitUntil?.(
     (async () => {

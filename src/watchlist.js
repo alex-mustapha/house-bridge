@@ -379,20 +379,99 @@ export async function setCursor(env, channelId, messageId, now) {
     .run();
 }
 
-// Is this message one a person meant as a watchlist entry? Bots are the
-// Worker's own posts; a REPLY is someone talking about an entry rather than
-// adding one ("yeah that was great"), which is the main source of noise in a
-// channel people actually converse in.
-export function ingestable(msg) {
+// Chatter that is plainly not a title. A LENGTH rule was the first attempt and
+// it was wrong in both directions at once: it threw away `Up` and `It`, which
+// are real films, while happily queueing `lol`. What separates the two is not
+// length, so this is a stoplist plus a shape check.
+const CHATTER = new Set([
+  "ok", "okay", "k", "kk", "lol", "lmao", "lmfao", "haha", "hahaha", "hah", "heh",
+  "yes", "yeah", "yep", "yup", "ya", "no", "nope", "nah", "same", "this", "that",
+  "agreed", "agree", "nice", "wow", "omg", "damn", "true", "facts", "fr", "based",
+  "thanks", "thank you", "ty", "thx", "+1", "idk", "maybe", "sure", "done", "seen",
+  "watched", "watching", "soon", "yet", "ditto", "bump", "me too", "same here",
+]);
+
+// Emoji, punctuation and whitespace only -- a reaction typed as a message.
+const NOT_WORDS = /^[^\p{L}\p{N}]+$/u;
+
+// Normalize one line into a title, or null if it is not one. Strips list
+// bullets so a pasted "- The Bear" reads as "The Bear".
+export function titleLike(raw) {
+  const t = String(raw || "")
+    .trim()
+    .replace(/^[-*\u2022]\s*/, "")
+    .replace(/^\d+[.)]\s*/, "")
+    .trim();
+  if (!t) return null;
+  if (NOT_WORDS.test(t)) return null;
+  if (CHATTER.has(t.toLowerCase().replace(/[.!?]+$/, "").trim())) return null;
+  // One character is far likelier to be a stray keystroke than a title, even
+  // though `M` (1931) exists. Two is enough for `Up` and `It`.
+  if (t.length < 2) return null;
+  return t.slice(0, 200);
+}
+
+export function allUrls(text) {
+  return [...String(text || "").matchAll(/https?:\/\/[^\s<>()\[\]"']+/gi)].map((m) =>
+    m[0].replace(/[.,;:!?]+$/, ""),
+  );
+}
+
+// Structural check: is this a message a PERSON posted as content? Bots are the
+// Worker's own posts, which would compound every cycle; a reply is someone
+// talking about an entry rather than adding one.
+export function postedByPerson(msg) {
   if (!msg) return false;
   if (msg.author?.bot) return false;
-  if (msg.message_reference) return false; // a reply, i.e. chatter
-  if (msg.type !== 0 && msg.type !== 19) return false; // joins, pins, boosts...
+  if (msg.message_reference) return false;
+  if (msg.type !== 0 && msg.type !== 19) return false;
+  return !!(msg.content || "").trim();
+}
+
+// One message can mean SEVERAL entries -- a few links at once, or a list of
+// titles on separate lines. Taking only the first would quietly swallow the
+// rest, which is worse than not reading the message at all, because it looks
+// like it worked.
+export function watchItemsFromMessage(msg) {
+  if (!postedByPerson(msg)) return [];
   const text = (msg.content || "").trim();
-  if (!text) return false;
-  // A bare reaction-ish message ("lol", "+1", an emoji) is not a title.
-  if (!firstUrl(text) && text.length < 3) return false;
-  return true;
+  const urls = allUrls(text);
+
+  if (urls.length > 1) {
+    // Several links: one entry each, titles resolved per link later. Any prose
+    // around them belongs to no single link, so it is dropped rather than
+    // misattributed.
+    return urls.map((u) => ({ url: u, title: null }));
+  }
+  if (urls.length === 1) {
+    return [{ url: urls[0], title: titleLike(text.replace(urls[0], "").replace(/\s+/g, " ")) }];
+  }
+
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Treat a multi-line message as a LIST only when every line looks like a
+  // title. Prose split per line would manufacture junk entries, so a line that
+  // ends like a sentence, or runs long, means this is someone talking.
+  const looksLikeList =
+    lines.length > 1 && lines.every((l) => l.length <= 60 && !/[.!?]$/.test(l));
+  if (looksLikeList) {
+    const titles = lines.map(titleLike).filter(Boolean);
+    if (titles.length) return titles.map((t) => ({ title: t, url: null }));
+    return [];
+  }
+  // Several lines that are NOT a list is someone talking. Queueing the whole
+  // thing as one title produced entries like "we should watch this. maybe next
+  // week.", so this errs towards missing an entry over manufacturing junk --
+  // a wrong entry has to be noticed and dropped, a missing one can be typed
+  // again or added with /watch add.
+  if (lines.length > 1) return [];
+
+  const t = titleLike(text);
+  return t ? [{ title: t, url: null }] : [];
+}
+
+// Kept as the single question the poll asks of a message.
+export function ingestable(msg) {
+  return watchItemsFromMessage(msg).length > 0;
 }
 
 // Snowflakes sort chronologically as integers but NOT as strings once they
@@ -456,30 +535,35 @@ export async function syncWatchChannel(env, opts = {}) {
     if (out.added >= maxAdds) break; // leave the rest for the next run
     out.scanned++;
     lastProcessed = m.id;
-    if (!ingestable(m)) {
+    const parsed = watchItemsFromMessage(m);
+    if (!parsed.length) {
       out.skipped++;
       continue;
     }
-    const text = (m.content || "").trim();
-    const link = firstUrl(text);
-    const typed = link ? text.replace(link, "").replace(/\s+/g, " ").trim() : text;
-    let title = typed;
-    if (!title && link && titleFetches < maxTitleFetches) {
-      titleFetches++;
-      title = (await titleFromUrl(link, fetchImpl)) || "";
-    }
-    if (!title) title = hostLabel(link) || text.slice(0, 120);
     const who = m.author?.global_name || m.author?.username || null;
-    const r = await addWatch(env, {
-      title, url: link, addedBy: who, now: m.timestamp ? new Date(m.timestamp) : now,
-    });
-    if (r.added) {
-      out.added++;
-      out.items.push({ id: r.row.id, title: r.row.title, by: who });
-    } else if (r.duplicate) {
-      out.duplicates++;
-    } else {
-      out.skipped++;
+    for (const item of parsed) {
+      let title = item.title;
+      if (!title && item.url && titleFetches < maxTitleFetches) {
+        titleFetches++;
+        title = (await titleFromUrl(item.url, fetchImpl)) || "";
+      }
+      if (!title) title = hostLabel(item.url) || null;
+      if (!title) {
+        out.skipped++;
+        continue;
+      }
+      const r = await addWatch(env, {
+        title, url: item.url, addedBy: who,
+        now: m.timestamp ? new Date(m.timestamp) : now,
+      });
+      if (r.added) {
+        out.added++;
+        out.items.push({ id: r.row.id, title: r.row.title, by: who });
+      } else if (r.duplicate) {
+        out.duplicates++;
+      } else {
+        out.skipped++;
+      }
     }
   }
   await setCursor(env, channelId, lastProcessed, now);
@@ -518,32 +602,63 @@ export async function backfillWatchChannel(env, opts = {}) {
     // order matches the order things were actually posted.
     for (const m of [...msgs].sort((a, b) => snowflakeCmp(a.id, b.id))) {
       out.scanned++;
-      if (!ingestable(m)) {
+      const parsed = watchItemsFromMessage(m);
+      if (!parsed.length) {
         out.skipped++;
         continue;
       }
-      const text = (m.content || "").trim();
-      const link = firstUrl(text);
-      const typed = link ? text.replace(link, "").replace(/\s+/g, " ").trim() : text;
-      let title = typed;
-      if (!title && link && titleFetches < maxTitleFetches) {
-        titleFetches++;
-        title = (await titleFromUrl(link, fetchImpl)) || "";
+      for (const item of parsed) {
+        let title = item.title;
+        if (!title && item.url && titleFetches < maxTitleFetches) {
+          titleFetches++;
+          title = (await titleFromUrl(item.url, fetchImpl)) || "";
+        }
+        if (!title) title = hostLabel(item.url) || null;
+        if (!title) {
+          out.skipped++;
+          continue;
+        }
+        const r = await addWatch(env, {
+          title, url: item.url,
+          addedBy: m.author?.global_name || m.author?.username || null,
+          now: m.timestamp ? new Date(m.timestamp) : undefined,
+        });
+        if (r.added) {
+          out.added++;
+          out.items.push({ title: r.row.title });
+        } else if (r.duplicate) out.duplicates++;
+        else out.skipped++;
       }
-      if (!title) title = hostLabel(link) || text.slice(0, 120);
-      const r = await addWatch(env, {
-        title, url: link,
-        addedBy: m.author?.global_name || m.author?.username || null,
-        now: m.timestamp ? new Date(m.timestamp) : undefined,
-      });
-      if (r.added) {
-        out.added++;
-        out.items.push({ title: r.row.title });
-      } else if (r.duplicate) out.duplicates++;
-      else out.skipped++;
     }
     before = msgs[msgs.length - 1].id;
     if (msgs.length < page) break;
   }
   return out;
+}
+
+// --- the pinned panel --------------------------------------------------------
+// A message the bot posts and pins in #watchlist, carrying the buttons. Discord
+// components on a bot message never expire -- they are keyed by `custom_id`, not
+// by an interaction token -- so a pinned panel keeps working indefinitely, with
+// no cron and nothing to refresh. Clicking one arrives at the same interactions
+// endpoint as a slash command.
+//
+// Replies to these are EPHEMERAL: the channel is where links get pasted, and
+// filling it with the bot answering itself would bury the thing it is for.
+export function panelPayload() {
+  return {
+    content:
+      "\u{1f3ac} **Watchlist**\n" +
+      "Paste a link or type a title in here and it joins the queue on its own.\n" +
+      "_Oldest first \u2014 take from the top._",
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 3, label: "What's next", emoji: { name: "\u25b6\ufe0f" }, custom_id: "w:panel:next" },
+          { type: 2, style: 1, label: "Show the queue", emoji: { name: "\u{1f4cb}" }, custom_id: "w:panel:list" },
+        ],
+      },
+    ],
+  };
 }

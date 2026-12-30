@@ -241,3 +241,120 @@ test("backfill does not disturb the forward cursor", async () => {
   await mod.backfillWatchChannel(env, { fetchImpl: api.fetch, limit: 5 });
   assert.equal(await mod.getCursor(env, "chan"), snow(3));
 });
+
+// --- what one message means -------------------------------------------------
+// The first version of this used a LENGTH rule, which was wrong in both
+// directions at once: it discarded `Up` and `It`, which are real films, and
+// queued `lol`. Length is not what separates a title from chatter.
+
+import { titleLike, watchItemsFromMessage, allUrls } from "../src/watchlist.js";
+
+test("short real titles survive", () => {
+  for (const t of ["Up", "It", "Her", "Us", "Coco", "Sinners"]) {
+    assert.equal(titleLike(t), t, t);
+  }
+});
+
+test("chatter is rejected however long it is", () => {
+  for (const t of ["ok", "lol", "haha", "yeah", "nope", "same", "+1", "thanks", "watched", "me too"]) {
+    assert.equal(titleLike(t), null, t);
+  }
+});
+
+test("a reaction typed as a message is not a title", () => {
+  for (const t of ["\u{1f44d}", "!!!", "...", "   ", "\u2764\ufe0f\u2764\ufe0f"]) {
+    assert.equal(titleLike(t), null, JSON.stringify(t));
+  }
+});
+
+test("list bullets are stripped off a pasted title", () => {
+  assert.equal(titleLike("- The Bear"), "The Bear");
+  assert.equal(titleLike("* Shogun"), "Shogun");
+  assert.equal(titleLike("1. Ripley"), "Ripley");
+  assert.equal(titleLike("\u2022 Dune"), "Dune");
+});
+
+test("a plain typed title becomes one entry", () => {
+  const items = watchItemsFromMessage(msg(1, "Severance season 2"));
+  assert.deepEqual(items, [{ title: "Severance season 2", url: null }]);
+});
+
+test("a list of titles on separate lines becomes one entry each", () => {
+  // Taking only the first would silently swallow the rest -- worse than not
+  // reading the message, because it looks like it worked.
+  const items = watchItemsFromMessage(msg(1, "The Bear\nShogun\nRipley"));
+  assert.deepEqual(items.map((i) => i.title), ["The Bear", "Shogun", "Ripley"]);
+});
+
+test("prose across lines is NOT split into entries", () => {
+  // The guard against manufacturing junk from someone just talking.
+  const items = watchItemsFromMessage(msg(1, "we should watch this.\nmaybe next week."));
+  assert.equal(items.length, 0);
+});
+
+test("several links in one message become one entry each", () => {
+  const items = watchItemsFromMessage(msg(1, "https://a.co/1 and https://b.co/2"));
+  assert.deepEqual(items.map((i) => i.url), ["https://a.co/1", "https://b.co/2"]);
+});
+
+test("a link with a typed title keeps the typed title", () => {
+  const items = watchItemsFromMessage(msg(1, "Sinners https://letterboxd.com/film/sinners/"));
+  assert.deepEqual(items, [{ url: "https://letterboxd.com/film/sinners/", title: "Sinners" }]);
+});
+
+test("a link with only chatter around it resolves from the page, not the chatter", () => {
+  const items = watchItemsFromMessage(msg(1, "omg https://a.co/x"));
+  assert.deepEqual(items, [{ url: "https://a.co/x", title: null }]);
+});
+
+test("allUrls finds every link, not just the first", () => {
+  assert.deepEqual(allUrls("a https://x.co/1, b https://y.co/2."), ["https://x.co/1", "https://y.co/2"]);
+});
+
+test("a multi-title message queues every title through the poll", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(1, "The Bear\nShogun"), msg(2, "Ripley")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 3);
+  assert.deepEqual((await mod.listWatch(env)).map((x) => x.title), ["The Bear", "Shogun", "Ripley"]);
+});
+
+test("a typed title needs no network call at all", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(1, "Sinners")]);
+  await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(api.calls.filter((c) => !c.includes("/messages")).length, 0);
+  assert.equal((await mod.listWatch(env))[0].title, "Sinners");
+});
+
+// --- the pinned panel -------------------------------------------------------
+// The seam most likely to rot: the panel's custom_ids are parsed by a handler
+// in another file. If those drift apart the buttons go dead silently -- Discord
+// just shows "This interaction failed" with nothing in the logs to explain it.
+
+import { panelPayload } from "../src/watchlist.js";
+
+test("every panel button carries a custom_id the handler routes", () => {
+  const ids = panelPayload().components.flatMap((r) => r.components.map((c) => c.custom_id));
+  assert.deepEqual(ids, ["w:panel:next", "w:panel:list"]);
+  for (const id of ids) {
+    const [prefix, action] = id.split(":");
+    assert.equal(prefix, "w", "handleComponent dispatches watchlist clicks on the `w:` prefix");
+    assert.equal(action, "panel", "watchComponent routes the panel branch on `panel`");
+  }
+});
+
+test("the panel stays inside Discord's component limits", () => {
+  const p = panelPayload();
+  assert.ok(p.components.length <= 5, "at most 5 action rows");
+  for (const row of p.components) {
+    assert.ok(row.components.length <= 5, "at most 5 buttons per row");
+    for (const b of row.components) {
+      assert.ok(b.label.length <= 80, "button labels cap at 80 chars");
+      assert.ok(b.custom_id.length <= 100, "custom_id caps at 100 chars");
+    }
+  }
+  assert.ok(p.content.length <= 2000, "message content cap");
+});

@@ -185,10 +185,77 @@ and no way to say "watched". That is the whole gap this fills.
 
 ### Adding things
 
+**Anything posted in `#watchlist` is queued automatically.** A link, a typed
+title, or several of either.
+
 | How | When |
 |---|---|
-| **Right-click a message → Apps → Add to watchlist** | The main one. Paste links into the channel exactly as you do now; queueing is a second click. Credit goes to whoever **posted** the link, not whoever right-clicked. |
-| `/watch add title:` | Something with no link, or where you want to name it yourself. A link pasted into `title:` is picked up and used as the link. |
+| **Post in `#watchlist`** | The main one. Nothing to click. |
+| **Right-click a message → Apps → Add to watchlist** | A link posted in some *other* channel. Credit goes to whoever **posted** it. |
+| `/watch add title:` | Naming something yourself. A link pasted into `title:` is used as the link. |
+
+**What counts as an entry.** A length rule was the first attempt and it was
+wrong in both directions at once — it discarded `Up` and `It`, which are real
+films, and queued `lol`. Length is not what separates a title from chatter, so:
+
+| Posted | Result |
+|---|---|
+| `Sinners` | one entry |
+| `Up` / `It` | one entry — short real titles survive |
+| `ok` / `lol` / `+1` / 👍 | nothing — chatter stoplist |
+| `The Bear` / `Shogun` / `Ripley` on separate lines | **three** entries |
+| `https://a/1 https://b/2` | **two** entries |
+| `Sinners https://letterboxd.com/film/sinners/` | one entry, your title kept over the page's |
+| two lines of prose ending in `.` | nothing — that is someone talking |
+| a **reply** to another message | nothing — chatter |
+| anything the **bot** posted | nothing — it would compound every cycle |
+
+Multi-line text that is not a list is dropped rather than queued whole: a wrong
+entry has to be noticed and dropped, a missing one can just be typed again.
+
+### The pinned panel
+
+`/watch-panel?key=` posts a message in `#watchlist` with **What's next** and
+**Show the queue** buttons, then pins it. Discord components are keyed by
+`custom_id` rather than an interaction token, so they **never expire** — run it
+once and leave it. Replies are ephemeral, so the channel stays a place for
+links rather than filling with the bot answering itself.
+
+> Pinning needs *Manage Messages* in that channel. Without it the message still
+> posts and the buttons still work — pin it by hand.
+
+### How new posts get picked up
+
+Discord has **no HTTP event for channel messages**: its webhook events cover app
+authorization, entitlements and Social SDK lobbies, and ordinary messages are
+Gateway-only, which needs a persistent socket a request-scoped Worker cannot
+hold. So this is a poll — but the poll is the *backstop*, not the mechanism:
+
+**`/watch`, `/watch next`, the panel buttons and the page all sync on read.**
+The only moment staleness is observable is when someone is looking at the list,
+and at that moment it is never stale. A `*/5` cron covers the rest.
+
+The cursor advances only as far as reading actually got, never to the newest
+message in a page — capping a run and then jumping the cursor would drop
+everything in between with nothing to show for it. Snowflakes compare as
+`BigInt`, since `"9…"` sorts above `"10…"` as text. A failed read leaves the
+cursor alone.
+
+The first run marks where the channel is and imports nothing; history is an
+explicit one-off (`/watch sync history:100`).
+
+### Titles
+
+Given a bare link the title comes from the page (`og:title`, else `<title>`,
+with `- IMDb` and friends trimmed). **IMDb is special-cased**, because it is
+what actually gets pasted and it serves bots HTTP **202 with an empty body** —
+not a 403, so `res.ok` is true and a plain scrape looks like a page with no
+title. The queue read `imdb.com, imdb.com, imdb.com`. IMDb links now resolve
+through Wikidata (property `P345`), which needs no API key and knew titles
+released this year; only the `tt…` id leaves the Worker, and it is validated
+against `/^tt\d+$/` before going into the query. Anything Wikidata does not have
+falls through to the scrape, and a failed fetch still adds the item under its
+hostname — losing the link is worse than an ugly title.
 
 Given a bare link and nothing else, the title is fetched from the page
 (`og:title`, else `<title>`, with site furniture like `- IMDb` trimmed). If that
