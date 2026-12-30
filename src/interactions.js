@@ -43,6 +43,7 @@ import { flagChoreDetail, clearChoreDetail } from "./db.js";
 import {
   addWatch, listWatch, watchCounts, getWatch, setWatchStatus, skipWatch,
   renderWatchlist, firstUrl, titleFromUrl, hostLabel, waitedLabel, KIND_ICON,
+  syncWatchChannel, backfillWatchChannel,
 } from "./watchlist.js";
 
 const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -1497,7 +1498,11 @@ function watchButtons(top) {
   ];
 }
 
-async function watchListPayload(env, status = "queued") {
+async function watchListPayload(env, status = "queued", { sync = false } = {}) {
+  // Pull anything new out of #watchlist before rendering. The cron is a
+  // backstop; this is what makes the channel feel live, because the only moment
+  // staleness is observable is when someone is looking at the list.
+  if (sync) await syncWatchChannel(env).catch((e) => console.error("sync on read:", e));
   const [rows, counts] = await Promise.all([listWatch(env, { status }), watchCounts(env)]);
   const content = renderWatchlist(rows, { counts });
   // Only the live queue gets buttons -- there is nothing to act on in a list of
@@ -1536,8 +1541,34 @@ async function watchCommand(interaction, env, ctx) {
     });
   }
 
+  if (sub?.name === "sync") {
+    return deferAndRun(interaction, ctx, async () => {
+      const r = o.history
+        ? await backfillWatchChannel(env, { limit: o.history })
+        : await syncWatchChannel(env);
+      if (r.error) return `\u26a0\ufe0f ${r.error}`;
+      if (r.initialized) {
+        return (
+          "\u{1f4cd} Marked where #watchlist is now \u2014 anything posted from here on is queued " +
+          "automatically.\nTo import what is already in there: `/watch sync history:100`."
+        );
+      }
+      const bits = [`scanned ${r.scanned}`];
+      if (r.duplicates) bits.push(`${r.duplicates} already listed`);
+      if (r.skipped) bits.push(`${r.skipped} skipped`);
+      if (!r.added) return `\u{1f504} Nothing new \u2014 ${bits.join(", ")}.`;
+      const names = r.items.slice(0, 10).map((i) => `\u2022 ${i.title}`).join("\n");
+      return (
+        `\u{1f3ac} Added ${r.added} \u2014 ${bits.join(", ")}.\n${names}` +
+        (r.items.length > 10 ? `\n_+${r.items.length - 10} more._` : "") +
+        (r.more ? "\n_More still to read \u2014 run it again._" : "")
+      );
+    });
+  }
+
   if (sub?.name === "next") {
     return deferAndRun(interaction, ctx, async () => {
+      await syncWatchChannel(env).catch(() => {});
       const rows = await listWatch(env, { status: "queued", limit: 1 });
       if (!rows.length) return "\u{1f3ac} Nothing queued.";
       const t = rows[0];
@@ -1554,7 +1585,7 @@ async function watchCommand(interaction, env, ctx) {
   ctx?.waitUntil?.(
     (async () => {
       try {
-        await editInteractionReply(interaction, await watchListPayload(env, status));
+        await editInteractionReply(interaction, await watchListPayload(env, status, { sync: true }));
       } catch (e) {
         console.error("watch list failed:", e);
         await editInteractionReply(interaction, `\u26a0\ufe0f Couldn't read the watchlist: ${(e?.message || "").slice(0, 200)}`);

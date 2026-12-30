@@ -294,3 +294,212 @@ export function renderWatchlist(rows, { counts, now = new Date(), limit = 15 } =
   const more = rows.length > shown.length ? [`\n_+${rows.length - shown.length} more._`] : [];
   return [head, "", ...lines, ...more].join("\n");
 }
+
+// --- ingesting the channel ---------------------------------------------------
+// Anything posted in #watchlist becomes a queue item on its own. A Worker holds
+// no gateway connection, so this is a POLL over the REST API rather than an
+// event: a cursor per channel, and `after=<last seen>` on each run.
+//
+// This needs Discord's privileged **Message Content** intent. Verified against
+// the live bot rather than assumed: without it `GET /channels/{id}/messages`
+// returns 200 with the authors and timestamps intact but every `content` blank,
+// so the poll would run forever and find nothing. `syncWatchChannel` reports
+// that case explicitly instead of looking like an empty channel.
+
+const CURSOR_SCHEMA = `CREATE TABLE IF NOT EXISTS watch_sync (
+  channel_id TEXT PRIMARY KEY,
+  last_message_id TEXT,
+  synced_at TEXT
+)`;
+
+export async function ensureCursorSchema(env) {
+  await env.DB.prepare(CURSOR_SCHEMA).run();
+}
+
+export async function getCursor(env, channelId) {
+  await ensureCursorSchema(env);
+  const r = await env.DB.prepare(`SELECT * FROM watch_sync WHERE channel_id = ?`)
+    .bind(channelId)
+    .first();
+  return r?.last_message_id || null;
+}
+
+export async function setCursor(env, channelId, messageId, now) {
+  await ensureCursorSchema(env);
+  await env.DB.prepare(
+    `INSERT INTO watch_sync (channel_id,last_message_id,synced_at) VALUES (?,?,?)
+     ON CONFLICT(channel_id) DO UPDATE SET last_message_id = excluded.last_message_id,
+                                           synced_at = excluded.synced_at`,
+  )
+    .bind(channelId, messageId, (now || new Date()).toISOString())
+    .run();
+}
+
+// Is this message one a person meant as a watchlist entry? Bots are the
+// Worker's own posts; a REPLY is someone talking about an entry rather than
+// adding one ("yeah that was great"), which is the main source of noise in a
+// channel people actually converse in.
+export function ingestable(msg) {
+  if (!msg) return false;
+  if (msg.author?.bot) return false;
+  if (msg.message_reference) return false; // a reply, i.e. chatter
+  if (msg.type !== 0 && msg.type !== 19) return false; // joins, pins, boosts...
+  const text = (msg.content || "").trim();
+  if (!text) return false;
+  // A bare reaction-ish message ("lol", "+1", an emoji) is not a title.
+  if (!firstUrl(text) && text.length < 3) return false;
+  return true;
+}
+
+// Snowflakes sort chronologically as integers but NOT as strings once they
+// differ in length, so compare as BigInt. Getting this wrong would reorder the
+// queue and, worse, move the cursor past messages that were never read.
+export function snowflakeCmp(a, b) {
+  const x = BigInt(a), y = BigInt(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+export async function syncWatchChannel(env, opts = {}) {
+  const {
+    channelId = env.WATCHLIST_CHANNEL_ID,
+    token = env.DISCORD_BOT_TOKEN,
+    maxAdds = 12,
+    maxTitleFetches = 8,
+    fetchImpl = fetch,
+    now,
+  } = opts;
+  const out = { channel: channelId, scanned: 0, added: 0, skipped: 0, duplicates: 0, items: [] };
+  if (!channelId) return { ...out, error: "WATCHLIST_CHANNEL_ID is not set" };
+  if (!token) return { ...out, error: "DISCORD_BOT_TOKEN is not set" };
+
+  const cursor = await getCursor(env, channelId);
+  // First ever run: remember where the channel is NOW and ingest nothing. A
+  // silent import of the entire history is not what "add new posts" means, and
+  // it could drop hundreds of rows in one go. History is a separate, explicit
+  // backfill.
+  const base = `https://discord.com/api/v10/channels/${channelId}/messages`;
+  const url = cursor ? `${base}?after=${cursor}&limit=100` : `${base}?limit=1`;
+  const res = await fetchImpl(url, { headers: { Authorization: `Bot ${token}` } });
+  if (!res.ok) {
+    return { ...out, error: `discord ${res.status}: ${(await res.text()).slice(0, 200)}` };
+  }
+  const msgs = await res.json();
+  if (!cursor) {
+    if (msgs.length) await setCursor(env, channelId, msgs[0].id, now);
+    return { ...out, initialized: true, cursorSetTo: msgs[0]?.id || null };
+  }
+  if (!msgs.length) return out;
+
+  // Always sort ascending ourselves and advance the cursor only as far as we
+  // actually processed. Discord's ordering under `after` is not something to
+  // rely on, and a cursor that runs ahead of the reading loses messages
+  // silently -- the one failure this poll must not have.
+  const ordered = [...msgs].sort((a, b) => snowflakeCmp(a.id, b.id));
+  const humans = ordered.filter((m) => !m.author?.bot);
+  if (humans.length && humans.every((m) => !(m.content || "").trim())) {
+    return {
+      ...out,
+      scanned: ordered.length,
+      error:
+        "Message Content intent is off: Discord returned these messages with empty content. " +
+        "Enable it under Bot -> Privileged Gateway Intents in the Discord developer portal.",
+    };
+  }
+
+  let titleFetches = 0;
+  let lastProcessed = cursor;
+  for (const m of ordered) {
+    if (out.added >= maxAdds) break; // leave the rest for the next run
+    out.scanned++;
+    lastProcessed = m.id;
+    if (!ingestable(m)) {
+      out.skipped++;
+      continue;
+    }
+    const text = (m.content || "").trim();
+    const link = firstUrl(text);
+    const typed = link ? text.replace(link, "").replace(/\s+/g, " ").trim() : text;
+    let title = typed;
+    if (!title && link && titleFetches < maxTitleFetches) {
+      titleFetches++;
+      title = (await titleFromUrl(link, fetchImpl)) || "";
+    }
+    if (!title) title = hostLabel(link) || text.slice(0, 120);
+    const who = m.author?.global_name || m.author?.username || null;
+    const r = await addWatch(env, {
+      title, url: link, addedBy: who, now: m.timestamp ? new Date(m.timestamp) : now,
+    });
+    if (r.added) {
+      out.added++;
+      out.items.push({ id: r.row.id, title: r.row.title, by: who });
+    } else if (r.duplicate) {
+      out.duplicates++;
+    } else {
+      out.skipped++;
+    }
+  }
+  await setCursor(env, channelId, lastProcessed, now);
+  out.cursor = lastProcessed;
+  // `more` means we hit maxAdds with messages still unread; the next run picks
+  // up from the cursor, so nothing is lost -- it just arrives a cycle later.
+  out.more = out.added >= maxAdds && ordered.length > out.scanned;
+  return out;
+}
+
+// Walk BACKWARDS through the channel's history. Explicit and separate from the
+// forward poll on purpose: importing the past is a one-off decision with a very
+// different blast radius from "queue what gets posted from now on".
+export async function backfillWatchChannel(env, opts = {}) {
+  const {
+    channelId = env.WATCHLIST_CHANNEL_ID,
+    token = env.DISCORD_BOT_TOKEN,
+    limit = 100,
+    maxTitleFetches = 10,
+    fetchImpl = fetch,
+  } = opts;
+  const out = { channel: channelId, scanned: 0, added: 0, duplicates: 0, skipped: 0, items: [] };
+  if (!channelId || !token) return { ...out, error: "channel id or bot token missing" };
+
+  let before = null;
+  let titleFetches = 0;
+  const base = `https://discord.com/api/v10/channels/${channelId}/messages`;
+  while (out.scanned < limit) {
+    const page = Math.min(100, limit - out.scanned);
+    const u = `${base}?limit=${page}${before ? `&before=${before}` : ""}`;
+    const res = await fetchImpl(u, { headers: { Authorization: `Bot ${token}` } });
+    if (!res.ok) return { ...out, error: `discord ${res.status}` };
+    const msgs = await res.json();
+    if (!msgs.length) break;
+    // Newest-first from Discord; oldest-first into the queue so the resulting
+    // order matches the order things were actually posted.
+    for (const m of [...msgs].sort((a, b) => snowflakeCmp(a.id, b.id))) {
+      out.scanned++;
+      if (!ingestable(m)) {
+        out.skipped++;
+        continue;
+      }
+      const text = (m.content || "").trim();
+      const link = firstUrl(text);
+      const typed = link ? text.replace(link, "").replace(/\s+/g, " ").trim() : text;
+      let title = typed;
+      if (!title && link && titleFetches < maxTitleFetches) {
+        titleFetches++;
+        title = (await titleFromUrl(link, fetchImpl)) || "";
+      }
+      if (!title) title = hostLabel(link) || text.slice(0, 120);
+      const r = await addWatch(env, {
+        title, url: link,
+        addedBy: m.author?.global_name || m.author?.username || null,
+        now: m.timestamp ? new Date(m.timestamp) : undefined,
+      });
+      if (r.added) {
+        out.added++;
+        out.items.push({ title: r.row.title });
+      } else if (r.duplicate) out.duplicates++;
+      else out.skipped++;
+    }
+    before = msgs[msgs.length - 1].id;
+    if (msgs.length < page) break;
+  }
+  return out;
+}

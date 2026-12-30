@@ -252,6 +252,19 @@ export const COMMANDS = [
         name: "next",
         description: "What is at the top of the queue right now",
       },
+      {
+        type: 1,
+        name: "sync",
+        description: "Pull in anything posted to #watchlist that is not on the list yet",
+        options: [
+          {
+            type: 4,
+            name: "history",
+            description: "Also import this many older messages (one-off; default is new posts only)",
+            required: false,
+          },
+        ],
+      },
     ],
   },
   // MESSAGE command (type 3): adds a right-click \u2192 Apps entry on any message, so

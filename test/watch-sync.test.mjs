@@ -1,0 +1,243 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { ingestable, snowflakeCmp } from "../src/watchlist.js";
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  return {
+    prepare(sql) {
+      let args = [];
+      const api = {
+        bind: (...a) => ((args = a), api),
+        run: async () => ({ meta: { changes: db.prepare(sql).run(...args).changes } }),
+        first: async () => db.prepare(sql).get(...args) ?? null,
+        all: async () => ({ results: db.prepare(sql).all(...args) }),
+      };
+      return api;
+    },
+  };
+}
+async function freshEnv(extra = {}) {
+  const mod = await import("../src/watchlist.js?t=" + Math.random());
+  const env = { DB: d1(), DISCORD_BOT_TOKEN: "tok", WATCHLIST_CHANNEL_ID: "chan", ...extra };
+  await mod.ensureWatchSchema(env);
+  await mod.ensureCursorSchema(env);
+  return { env, mod };
+}
+
+// Discord snowflakes as a real channel produces them: 19 digits, ascending.
+const snow = (n) => String(1519871786014085200n + BigInt(n));
+const msg = (n, content, over = {}) => ({
+  id: snow(n),
+  content,
+  type: 0,
+  timestamp: new Date(Date.UTC(2026, 11, 1 + n, 12)).toISOString(),
+  author: { username: "alex", global_name: "Alex", bot: false },
+  ...over,
+});
+
+// A fake Discord that serves a fixed channel and records what was asked for.
+function fakeDiscord(messages, { pageOrder = "newest-first" } = {}) {
+  const calls = [];
+  return {
+    calls,
+    fetch: async (url) => {
+      calls.push(url);
+      if (!url.includes("/messages")) {
+        // a title fetch
+        return { ok: true, text: async () => "<title>Fetched Title - IMDb</title>" };
+      }
+      const u = new URL(url);
+      const after = u.searchParams.get("after");
+      const before = u.searchParams.get("before");
+      const limit = +(u.searchParams.get("limit") || 50);
+      let out = [...messages];
+      if (after) out = out.filter((m) => snowflakeCmp(m.id, after) > 0);
+      if (before) out = out.filter((m) => snowflakeCmp(m.id, before) < 0);
+      out.sort((a, b) => snowflakeCmp(b.id, a.id)); // Discord: newest first
+      out = out.slice(0, limit);
+      if (pageOrder === "oldest-first") out.reverse();
+      return { ok: true, json: async () => out };
+    },
+  };
+}
+
+// --- what counts as an entry ------------------------------------------------
+
+test("a person's post with a link is ingestable", () => {
+  assert.equal(ingestable(msg(1, "https://ex.com/film")), true);
+});
+
+test("the bot's own posts are never ingested", () => {
+  // Otherwise the queue the bot posts would be re-ingested as entries,
+  // compounding every cycle.
+  assert.equal(ingestable(msg(1, "the queue", { author: { username: "bot", bot: true } })), false);
+});
+
+test("a reply is chatter, not an entry", () => {
+  assert.equal(
+    ingestable(msg(1, "yeah that was great", { message_reference: { message_id: snow(0) } })),
+    false,
+  );
+});
+
+test("joins, pins and other system messages are not entries", () => {
+  assert.equal(ingestable(msg(1, "Alex pinned a message", { type: 6 })), false);
+});
+
+test("a bare reaction-word is not a title, but a short link is", () => {
+  assert.equal(ingestable(msg(1, "ok")), false);
+  assert.equal(ingestable(msg(1, "")), false);
+  assert.equal(ingestable(msg(1, "https://a.co/x")), true);
+  assert.equal(ingestable(msg(1, "Sinners")), true);
+});
+
+// --- snowflake ordering -----------------------------------------------------
+
+test("snowflakes compare numerically, not as strings", () => {
+  // The bug this prevents: "9..." > "10..." as strings, which would reorder the
+  // queue and -- far worse -- move the cursor past unread messages.
+  assert.equal(snowflakeCmp("9999999999999999999", "10000000000000000000"), -1);
+  assert.equal(snowflakeCmp(snow(5), snow(4)), 1);
+  assert.equal(snowflakeCmp(snow(4), snow(4)), 0);
+});
+
+// --- the poll ---------------------------------------------------------------
+
+test("the first run marks the spot and ingests nothing", async () => {
+  // Silently importing a whole channel's history is not what "queue new posts"
+  // means, and could drop hundreds of rows at once.
+  const { env, mod } = await freshEnv();
+  const api = fakeDiscord([msg(1, "https://a.co/1"), msg(2, "https://a.co/2")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.initialized, true);
+  assert.equal(r.added, 0);
+  assert.equal(await mod.listWatch(env).then((x) => x.length), 0);
+  assert.equal(await mod.getCursor(env, "chan"), snow(2), "cursor sits at the newest message");
+});
+
+test("posts after the cursor are queued, oldest first", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(3, "Third"), msg(1, "First"), msg(2, "Second")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 3);
+  assert.deepEqual((await mod.listWatch(env)).map((x) => x.title), ["First", "Second", "Third"]);
+});
+
+test("the cursor advances so the next run does not re-add the same posts", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(1, "Alien"), msg(2, "Barbie")]);
+  await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  const second = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(second.added, 0);
+  assert.equal(second.scanned, 0);
+  assert.equal((await mod.listWatch(env)).length, 2);
+});
+
+test("a run capped by maxAdds leaves the cursor on the last message it READ", async () => {
+  // The failure this guards is the nasty one: advancing the cursor to the
+  // newest message while only having processed the first few would silently
+  // drop everything in between, with nothing to show it happened.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord(Array.from({ length: 10 }, (_, i) => msg(i + 1, "Film " + (i + 1))));
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch, maxAdds: 4 });
+  assert.equal(r.added, 4);
+  assert.equal(await mod.getCursor(env, "chan"), snow(4), "cursor stops where reading stopped");
+
+  const r2 = await mod.syncWatchChannel(env, { fetchImpl: api.fetch, maxAdds: 4 });
+  assert.equal(r2.added, 4);
+  const r3 = await mod.syncWatchChannel(env, { fetchImpl: api.fetch, maxAdds: 4 });
+  assert.equal(r3.added, 2);
+  assert.deepEqual(
+    (await mod.listWatch(env)).map((x) => x.title),
+    Array.from({ length: 10 }, (_, i) => "Film " + (i + 1)),
+    "all ten arrive across the runs, in order, none lost",
+  );
+});
+
+test("ordering does not depend on the order Discord happens to return", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(1, "Alien"), msg(2, "Barbie"), msg(3, "Casino")], { pageOrder: "oldest-first" });
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 3);
+  assert.deepEqual((await mod.listWatch(env)).map((x) => x.title), ["Alien", "Barbie", "Casino"]);
+});
+
+test("a bare link gets its title fetched; typed text wins over the page title", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([
+    msg(1, "https://ex.com/a"),
+    msg(2, "Sinners https://ex.com/b"),
+  ]);
+  await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  const titles = (await mod.listWatch(env)).map((x) => x.title);
+  assert.deepEqual(titles, ["Fetched Title", "Sinners"]);
+});
+
+test("the empty-content case is reported, not mistaken for a quiet channel", async () => {
+  // Without the Message Content intent Discord returns 200 and real messages
+  // with every `content` blank. Reported as "nothing new" this would look like
+  // a working poll forever.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([msg(1, ""), msg(2, "")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.match(r.error || "", /Message Content intent is off/);
+  assert.equal(r.added, 0);
+});
+
+test("a Discord error is surfaced and the cursor is left alone", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(7));
+  const broken = async () => ({ ok: false, status: 403, text: async () => "Missing Access" });
+  const r = await mod.syncWatchChannel(env, { fetchImpl: broken });
+  assert.match(r.error, /403/);
+  assert.equal(await mod.getCursor(env, "chan"), snow(7), "a failed read must not skip messages");
+});
+
+test("a missing channel id is reported rather than silently doing nothing", async () => {
+  const { env, mod } = await freshEnv({ WATCHLIST_CHANNEL_ID: "" });
+  const r = await mod.syncWatchChannel(env, { fetchImpl: async () => { throw new Error("nope"); } });
+  assert.match(r.error, /WATCHLIST_CHANNEL_ID/);
+});
+
+test("the same link posted twice in the channel is queued once", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscord([
+    msg(1, "Sinners https://letterboxd.com/film/sinners/"),
+    msg(2, "https://www.letterboxd.com/film/sinners?utm_source=ios"),
+  ]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 1);
+  assert.equal(r.duplicates, 1);
+});
+
+// --- backfill ---------------------------------------------------------------
+
+test("backfill walks history and queues it in the order it was posted", async () => {
+  const { env, mod } = await freshEnv();
+  const api = fakeDiscord(Array.from({ length: 5 }, (_, i) => msg(i + 1, "Film " + (i + 1))));
+  const r = await mod.backfillWatchChannel(env, { fetchImpl: api.fetch, limit: 5 });
+  assert.equal(r.added, 5);
+  assert.deepEqual(
+    (await mod.listWatch(env)).map((x) => x.title),
+    ["Film 1", "Film 2", "Film 3", "Film 4", "Film 5"],
+  );
+});
+
+test("backfill does not disturb the forward cursor", async () => {
+  // Backfill reaching backwards must not make the poll skip forward, or
+  // importing history would cost you the next few posts.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(3));
+  const api = fakeDiscord(Array.from({ length: 5 }, (_, i) => msg(i + 1, "F" + (i + 1))));
+  await mod.backfillWatchChannel(env, { fetchImpl: api.fetch, limit: 5 });
+  assert.equal(await mod.getCursor(env, "chan"), snow(3));
+});

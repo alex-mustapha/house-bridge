@@ -68,13 +68,14 @@ import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
 import { renderWidgetPage } from "./widgetpage.js";
 import { renderWatchPage } from "./watchpage.js";
-import { listWatch, watchCounts, setWatchStatus, skipWatch } from "./watchlist.js";
+import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel } from "./watchlist.js";
 import { recordLeisure, autoLogLeisure } from "./leisure.js";
 import { choreMarks } from "./marks.js";
 
 // The end-of-day leisure backstop runs on its own schedule; everything else
 // is the morning run. Keep in sync with `crons` in wrangler.toml.
 const LEISURE_CRON = "0 2 * * *";
+const WATCH_CRON = "*/5 * * * *";
 // What time the digest should land, in Eastern. Cloudflare cron is UTC and
 // ignores daylight saving, so one trigger cannot hold a fixed local hour: the
 // old "0 10 * * *" was 6am all summer and quietly became 5am on Nov 1.
@@ -836,12 +837,28 @@ async function handleRequest(request, env, ctx) {
       });
     }
     // --- watchlist (standalone; nothing to do with chores) -----------------
+    if (url.pathname === "/watch-sync") {
+      if (!authed(url, env)) return new Response("Not found", { status: 404 });
+      const r = url.searchParams.get("backfill")
+        ? await backfillWatchChannel(env, { limit: +url.searchParams.get("limit") || 100 })
+        : await syncWatchChannel(env);
+      return new Response(JSON.stringify(r, null, 2), {
+        status: r.error ? 400 : 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
     if (url.pathname === "/watchlist") {
       // Keyless read, like /widget. A key in the query turns on the action
       // buttons; a wrong one renders the list read-only rather than erroring,
       // so a stale bookmark still shows you the queue.
       const show = url.searchParams.get("show") || "queued";
       const key = authed(url, env) ? url.searchParams.get("key") || "" : "";
+      // Sync before rendering. The */5 cron is only a backstop -- what makes
+      // the channel feel live is that LOOKING at the list pulls anything new
+      // first, so there is never a window where the page is stale while
+      // someone is reading it. Best-effort: a Discord hiccup must not take the
+      // page down.
+      await syncWatchChannel(env).catch((e) => console.error("sync on read:", e));
       const [rows, counts] = await Promise.all([
         listWatch(env, { status: show, limit: 200 }),
         watchCounts(env),
@@ -999,6 +1016,19 @@ export default {
     // only closes the leisure log for the day that's ending; the morning one is
     // the full daily run: generate + reconcile, digest, cap, archive, and the
     // weekly recap on Mondays.
+    // Must come before the digest-hour gate below: that gate returns early for
+    // any trigger that is not 8am Eastern, which would silently swallow this.
+    if (event?.cron === WATCH_CRON) {
+      ctx.waitUntil(
+        syncWatchChannel(env)
+          .then((r) => {
+            if (r.error) console.error("watch sync:", r.error);
+            else if (r.added) console.log(`watch sync: added ${r.added}`);
+          })
+          .catch((e) => console.error("watch sync failed:", e)),
+      );
+      return;
+    }
     if (event?.cron === LEISURE_CRON) {
       ctx.waitUntil(autoLogLeisure(env).catch((e) => console.error("auto leisure failed:", e)));
       return;

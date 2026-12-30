@@ -24,7 +24,12 @@ account_id = "8b74b28235d1fb890e45422ca8edc2c7"
 # 02:00 UTC = 10pm EDT / 9pm EST the PREVIOUS evening — the leisure backstop,
 # which gives the day that is ending a verdict if nobody logged one. Computed
 # in Eastern, so it always lands on the correct calendar day either side of DST.
-crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *"]
+# */5 picks up anything posted in #watchlist. Discord has no HTTP event for
+# channel messages -- only the Gateway, which needs a persistent socket a
+# request-scoped Worker cannot hold -- so this is a poll. It is a BACKSTOP
+# rather than the main path: /watch and the watchlist page sync on read, so the
+# list is current whenever anyone actually looks at it.
+crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *", "*/5 * * * *"]
 
 # Non-secret config. Secrets (API keys, webhook URLs) are set via
 # `wrangler secret put NAME` — see README.
@@ -111,6 +116,9 @@ VACATION_PREP_TITLE = "Vacation Prep"
 # buttons). #due-today. Requires the DISCORD_BOT_TOKEN secret + the bot having
 # Send Messages here. If unset, the digest falls back to the DUE webhook.
 DISCORD_DUE_CHANNEL_ID = "1519809360170324069"
+# The #watchlist channel. Anything posted here becomes a queue item; see
+# src/watchlist.js for why that is a poll and not an event.
+WATCHLIST_CHANNEL_ID = "1519871786014085200"
 
 # D1 database for long-term chore analytics (free tier).
 [[d1_databases]]
