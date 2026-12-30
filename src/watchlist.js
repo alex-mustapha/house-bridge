@@ -753,8 +753,15 @@ export async function restickPanel(env, opts = {}) {
   return { messageId: msg.id, removedPrevious, previous: prev, alsoRemoved };
 }
 
+// SUPPRESS_NOTIFICATIONS (1 << 12). The panel is reposted every time someone
+// adds something, and without this each repost pings everyone in the channel --
+// a notification for a message that says nothing new. Discord calls this a
+// silent message; it still appears normally, it just does not notify.
+export const SILENT = 4096;
+
 export function panelPayload() {
   return {
+    flags: SILENT,
     content:
       "\u{1f3ac} **Watchlist**\n" +
       "Paste a link or type a title in here and it joins the queue on its own.",

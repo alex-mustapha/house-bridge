@@ -478,3 +478,33 @@ test("a failed panel post does not sink the ingest", async () => {
   assert.equal(r.error, undefined, "the sync itself did not fail");
   assert.match(r.panel.error, /500/);
 });
+
+// --- the repost must not notify ---------------------------------------------
+
+import { panelPayload as panelPayloadFlagCheck, SILENT } from "../src/watchlist.js";
+
+test("the panel is posted silently", async () => {
+  // It is reposted every time anything is added, so without this each repost
+  // pings the channel with a message that says nothing new.
+  assert.equal(SILENT, 1 << 12, "SUPPRESS_NOTIFICATIONS");
+  assert.equal(panelPayloadFlagCheck().flags & SILENT, SILENT);
+});
+
+test("the silent flag survives the trip to Discord", async () => {
+  // The flag lives on panelPayload, and restickPanel JSON-stringifies that
+  // whole object as the body -- a refactor that rebuilt the body field by field
+  // would drop it silently, and the only symptom would be notifications coming
+  // back.
+  const { env, mod } = await freshEnv();
+  let body = null;
+  const api = async (url, init = {}) => {
+    if ((init.method || "GET") === "POST") {
+      body = JSON.parse(init.body);
+      return { ok: true, json: async () => ({ id: "m1" }) };
+    }
+    return { ok: true, status: 204 };
+  };
+  await mod.restickPanel(env, { channelId: "chan", token: "t", fetchImpl: api });
+  assert.ok(body, "nothing was posted");
+  assert.equal(body.flags & (1 << 12), 1 << 12, "posted without the silent flag");
+});
