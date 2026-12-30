@@ -336,27 +336,42 @@ explicit one-off (`/watch sync history:100`).
 
 ### Titles
 
-Given a bare link the title comes from the page (`og:title`, else `<title>`,
-with `- IMDb` and friends trimmed). **IMDb is special-cased**, because it is
-what actually gets pasted and it serves bots HTTP **202 with an empty body** —
-not a 403, so `res.ok` is true and a plain scrape looks like a page with no
-title. The queue read `imdb.com, imdb.com, imdb.com`. IMDb links now resolve
-through Wikidata (property `P345`), which needs no API key and knew titles
-released this year; only the `tt…` id leaves the Worker, and it is validated
-against `/^tt\d+$/` before going into the query. Anything Wikidata does not have
-falls through to the scrape, and a failed fetch still adds the item under its
-hostname — losing the link is worse than an ugly title.
+Resolved in this order, first answer wins:
 
-Given a bare link and nothing else, the title is fetched from the page
-(`og:title`, else `<title>`, with site furniture like `- IMDb` trimmed). If that
-fetch fails the item is **still added**, under its hostname — losing the link
-would be worse than an ugly title.
+| Source | Covers | Needs a key |
+|---|---|---|
+| **TMDB** `/find/{id}?external_source=imdb_id` | Everything, unreleased titles included | `TMDB_API_KEY` |
+| **Wikidata** SPARQL on `P345` | Most things, with real holes | No |
+| **`og:title` scrape** of the page itself | Non-IMDb links | No |
+| **The IMDb id** (`tt18382850`) | Last resort | No |
 
-**Duplicates are reported, not queued.** Matching is on the normalized link
-(tracking params stripped, so the same film pasted from a phone and a laptop
-collapses to one), falling back to the title. Re-adding something already
-**watched** also reports — silently requeueing a film you finished is how you
-end up half an hour into it before realising.
+TMDB goes first because it maps an IMDb id **exactly** — no title guesswork —
+and because Wikidata is the one with the gaps: it returns *no match at all* for
+`tt1255953` or `tt18382850`. Without `TMDB_API_KEY` set, the chain behaves
+exactly as it did before, starting at Wikidata.
+
+> [!WARNING]
+> **IMDb serves bots a `202` with a zero-length body.** Not a 403 — so `res.ok`
+> is `true` and a naive scrape looks like a page that simply has no title. This
+> is why the scrape leg cannot rescue an IMDb link, and why the chain needed a
+> source that answers by id.
+
+Two TMDB key formats are in circulation and they are not interchangeable: a v4
+read access token is a JWT and goes in the `Authorization` header, a v3 key is a
+short hex string and goes in the query. `titleFromTmdb` sniffs rather than
+guesses, and a test asserts a v4 token never reaches the URL — a key in a query
+string is the thing most likely to end up in someone's logs.
+
+**The last resort is the id, never the hostname.** `tt18382850` is nobody's idea
+of a title, but it identifies the thing, it survives a retry, and it reads as an
+obvious placeholder — which `imdb.com` did not.
+
+`retryTitles` has another go at placeholder rows on every sync, since Wikidata
+gains entries over time. It is capped at 3 rows, and an IMDb row costs **two**
+subrequests rather than one (TMDB or Wikidata, then the page), so the ceiling is
+6 against the 50 the sync spends into. It sits **ahead of** the quiet-channel
+return: hanging it off new arrivals was backwards, because a title fails and then
+nobody posts for days, which is exactly when the retry is wanted.
 
 ### Working through it
 

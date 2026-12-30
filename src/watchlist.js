@@ -148,9 +148,51 @@ export async function titleFromImdb(id, fetchImpl = fetch) {
   }
 }
 
-export async function titleFromUrl(url, fetchImpl = fetch) {
+// TMDB maps an IMDb id exactly, which is the whole point of using it: no title
+// guesswork, and it knows unreleased titles. Wikidata does not -- it has nothing
+// for tt1255953 or tt18382850 -- which is why this goes first when a key exists.
+//
+// Two key formats are in circulation. A v4 read access token is a JWT and goes
+// in the Authorization header; a v3 key is a short hex string and goes in the
+// query. Sending a v4 token as ?api_key= fails, so sniff rather than guess.
+export async function titleFromTmdb(id, key, fetchImpl = fetch) {
+  if (!/^tt\d+$/.test(id || "") || !key) return null;
+  const isJwt = /^ey[\w-]*\./.test(key);
+  const base = `https://api.themoviedb.org/3/find/${id}?external_source=imdb_id`;
+  try {
+    const res = await fetchImpl(isJwt ? base : `${base}&api_key=${encodeURIComponent(key)}`, {
+      headers: {
+        Accept: "application/json",
+        ...(isJwt ? { Authorization: `Bearer ${key}` } : {}),
+      },
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    // A film has `title`/`release_date`; a series has `name`/`first_air_date`.
+    const hit =
+      j?.movie_results?.[0] ||
+      j?.tv_results?.[0] ||
+      j?.tv_episode_results?.[0] ||
+      null;
+    if (!hit) return null;
+    const name = hit.title || hit.name;
+    if (!name) return null;
+    const date = hit.release_date || hit.first_air_date || hit.air_date || "";
+    const year = /^(\d{4})/.exec(date)?.[1];
+    return cleanTitle(year ? `${name} (${year})` : name);
+  } catch {
+    return null;
+  }
+}
+
+export async function titleFromUrl(url, fetchImpl = fetch, opts = {}) {
   const imdb = imdbIdFromUrl(url);
   if (imdb) {
+    // TMDB first: it is the only source that actually knows every id.
+    if (opts.tmdbKey) {
+      const byTmdb = await titleFromTmdb(imdb, opts.tmdbKey, fetchImpl);
+      if (byTmdb) return byTmdb;
+    }
     const byId = await titleFromImdb(imdb, fetchImpl);
     if (byId) return byId;
     // fall through: a title Wikidata has not got yet is still worth a scrape
@@ -591,7 +633,7 @@ export async function syncWatchChannel(env, opts = {}) {
       let title = item.title;
       if (!title && item.url && titleFetches < maxTitleFetches) {
         titleFetches++;
-        title = (await titleFromUrl(item.url, fetchImpl)) || "";
+        title = (await titleFromUrl(item.url, fetchImpl, { tmdbKey: env.TMDB_API_KEY })) || "";
       }
       if (!title) title = fallbackTitle(item.url);
       if (!title) {
@@ -666,7 +708,7 @@ export async function backfillWatchChannel(env, opts = {}) {
         let title = item.title;
         if (!title && item.url && titleFetches < maxTitleFetches) {
           titleFetches++;
-          title = (await titleFromUrl(item.url, fetchImpl)) || "";
+          title = (await titleFromUrl(item.url, fetchImpl, { tmdbKey: env.TMDB_API_KEY })) || "";
         }
         if (!title) title = fallbackTitle(item.url);
         if (!title) {
@@ -903,7 +945,7 @@ export async function retryTitles(env, opts = {}) {
   for (const r of stale) {
     let got = null;
     try {
-      got = await titleFromUrl(r.url, fetchImpl);
+      got = await titleFromUrl(r.url, fetchImpl, { tmdbKey: env.TMDB_API_KEY });
     } catch {
       got = null;
     }

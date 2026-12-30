@@ -422,6 +422,10 @@ that command added.
 
 ## Watchlist
 
+> Set `TMDB_API_KEY` (free, from themoviedb.org) so IMDb links resolve to real
+> titles. Without it, titles come from Wikidata, which has gaps, and anything it
+> does not know falls back to the raw IMDb id.
+
 A standalone FIFO queue of films and shows — **nothing to do with chores**: not
 in the digest, not in the chore widget, not in the weekly balance, no Linear
 issue involved.

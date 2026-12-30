@@ -1591,7 +1591,7 @@ async function watchCommand(interaction, env, ctx) {
     const typed = url && o.title && firstUrl(o.title) === url ? o.title.replace(url, "").trim() : o.title;
     return deferAndRun(interaction, ctx, async () => {
       // Only reach for the page title when the user gave nothing but a link.
-      const title = typed || (url ? await titleFromUrl(url) : null) || fallbackTitle(url) || o.title;
+      const title = typed || (url ? await titleFromUrl(url, fetch, { tmdbKey: env.TMDB_API_KEY }) : null) || fallbackTitle(url) || o.title;
       const r = await addWatch(env, {
         title, url, kind: o.kind, addedBy: watchActor(env, interaction),
       });
@@ -1686,7 +1686,7 @@ async function watchFromMessage(interaction, env, ctx) {
       // Anything the poster typed around the link is a better title than the
       // page's own, so prefer it.
       const typed = text.replace(url, "").replace(/\s+/g, " ").trim();
-      const title = typed || (await titleFromUrl(url)) || fallbackTitle(url);
+      const title = typed || (await titleFromUrl(url, fetch, { tmdbKey: env.TMDB_API_KEY })) || fallbackTitle(url);
       const poster =
         msg?.author?.global_name || msg?.author?.username || watchActor(env, interaction);
       const r = await addWatch(env, { title, url, addedBy: poster });

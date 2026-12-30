@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeUrl, firstUrl, cleanTitle, titleFromUrl, hostLabel,
-  waitedLabel, renderWatchlist, fallbackTitle, isUnresolvedTitle,
+  waitedLabel, renderWatchlist, fallbackTitle, isUnresolvedTitle, titleFromTmdb,
 } from "../src/watchlist.js";
 
 // --- link identity ----------------------------------------------------------
@@ -234,4 +234,124 @@ test("a real title is never mistaken for a placeholder", () => {
   // A film actually called something tt-ish is vanishingly unlikely, but a
   // title merely containing an id-like word must not count.
   assert.equal(isUnresolvedTitle("tt Goes to Town", u), false);
+});
+
+// --- TMDB --------------------------------------------------------------------
+// The reason for adding it: it maps an IMDb id exactly, so there is no title
+// guesswork, and unlike Wikidata it actually knows every id.
+
+const tmdbRes = (body) => async () => ({ ok: true, status: 200, json: async () => body });
+
+test("a film comes back with its release year", async () => {
+  const got = await titleFromTmdb(
+    "tt1255953",
+    "abc123",
+    tmdbRes({ movie_results: [{ title: "Incendies", release_date: "2010-09-04" }] }),
+  );
+  assert.equal(got, "Incendies (2010)");
+});
+
+test("a series uses name and first air date, not title", async () => {
+  const got = await titleFromTmdb(
+    "tt10160804",
+    "abc123",
+    tmdbRes({ movie_results: [], tv_results: [{ name: "Hawkeye", first_air_date: "2021-11-24" }] }),
+  );
+  assert.equal(got, "Hawkeye (2021)");
+});
+
+test("a title with no date still resolves", async () => {
+  const got = await titleFromTmdb(
+    "tt1",
+    "abc123",
+    tmdbRes({ movie_results: [{ title: "Untitled Thing" }] }),
+  );
+  assert.equal(got, "Untitled Thing");
+});
+
+test("empty results yield null rather than a bad title", async () => {
+  const got = await titleFromTmdb(
+    "tt1",
+    "abc123",
+    tmdbRes({ movie_results: [], tv_results: [], tv_episode_results: [] }),
+  );
+  assert.equal(got, null);
+});
+
+test("no key means no request at all", async () => {
+  let called = false;
+  const got = await titleFromTmdb("tt1255953", "", async () => {
+    called = true;
+    return { ok: true, json: async () => ({}) };
+  });
+  assert.equal(got, null);
+  assert.equal(called, false, "must not call TMDB without a key");
+});
+
+test("a v4 token goes in the header and never in the URL", async () => {
+  // Sending a JWT as ?api_key= just fails, and a key in a query string is the
+  // thing most likely to end up in someone's logs.
+  let seen = null;
+  await titleFromTmdb("tt1255953", "eyJhbGciOiJIUzI1NiJ9.payload.sig", async (url, init) => {
+    seen = { url: String(url), init };
+    return { ok: true, status: 200, json: async () => ({ movie_results: [{ title: "X" }] }) };
+  });
+  assert.ok(!seen.url.includes("api_key"), seen.url);
+  assert.ok(!seen.url.includes("eyJ"), "token leaked into the URL");
+  assert.match(seen.init.headers.Authorization, /^Bearer eyJ/);
+});
+
+test("a v3 key goes in the query, where TMDB wants it", async () => {
+  let seen = null;
+  await titleFromTmdb("tt1255953", "0123456789abcdef", async (url, init) => {
+    seen = { url: String(url), init };
+    return { ok: true, status: 200, json: async () => ({ movie_results: [{ title: "X" }] }) };
+  });
+  assert.match(seen.url, /api_key=0123456789abcdef/);
+  assert.equal(seen.init.headers.Authorization, undefined);
+});
+
+test("a malformed id is refused before any request", async () => {
+  let called = false;
+  const got = await titleFromTmdb("'; DROP TABLE--", "abc", async () => {
+    called = true;
+    return { ok: true, json: async () => ({}) };
+  });
+  assert.equal(got, null);
+  assert.equal(called, false);
+});
+
+test("TMDB is tried before Wikidata and wins", async () => {
+  // Order is the point: Wikidata is the one with the holes.
+  const hosts = [];
+  const got = await titleFromUrl(
+    "https://www.imdb.com/title/tt1255953/",
+    async (url) => {
+      hosts.push(new URL(String(url)).host);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ movie_results: [{ title: "Incendies", release_date: "2010-01-01" }] }),
+        text: async () => "",
+      };
+    },
+    { tmdbKey: "abc123" },
+  );
+  assert.equal(got, "Incendies (2010)");
+  assert.deepEqual(hosts, ["api.themoviedb.org"], "should not have needed Wikidata");
+});
+
+test("without a key the chain is unchanged", async () => {
+  const hosts = [];
+  await titleFromUrl("https://www.imdb.com/title/tt1255953/", async (url) => {
+    hosts.push(new URL(String(url)).host);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ results: { bindings: [] } }),
+      text: async () => "",
+    };
+  });
+  assert.ok(!hosts.includes("api.themoviedb.org"), "called TMDB with no key");
+  assert.equal(hosts[0], "query.wikidata.org");
 });
