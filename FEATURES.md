@@ -213,16 +213,41 @@ films, and queued `lol`. Length is not what separates a title from chatter, so:
 Multi-line text that is not a list is dropped rather than queued whole: a wrong
 entry has to be noticed and dropped, a missing one can just be typed again.
 
-### The pinned panel
+### The sticky panel
 
-`/watch-panel?key=` posts a message in `#watchlist` with **What's next** and
-**Show the queue** buttons, then pins it. Discord components are keyed by
-`custom_id` rather than an interaction token, so they **never expire** — run it
-once and leave it. Replies are ephemeral, so the channel stays a place for
-links rather than filling with the bot answering itself.
+Discord has **no Slack-style composer button**. Its docs are explicit that there
+are "3 types of commands accessible in different interfaces: the chat input, a
+message's context menu, and a user's context menu". There is a fourth type,
+`PRIMARY_ENTRY_POINT`, which *is* the app-launcher button beside the text
+field — but it exists to launch an app's **Activity** (a full embedded iframe
+app), and its handler field is only settable "for applications with the EMBEDDED
+flag". So an app cannot put a plain button next to the composer.
 
-> Pinning needs *Manage Messages* in that channel. Without it the message still
-> posts and the buttons still work — pin it by hand.
+The nearest thing is a message that keeps moving to the bottom. The panel
+carries **What's next** and **Show the queue**, and is reposted whenever someone
+posts in the channel, so it sits directly above the text field. Components are
+keyed by `custom_id` rather than an interaction token, so they never expire.
+Replies are ephemeral — the channel is for links, not for the bot talking to
+itself.
+
+> [!IMPORTANT]
+> **The panel is itself a new message**, with a fresh snowflake. Re-sticking on
+> "any new traffic" therefore makes each repost trigger the next one: a repost
+> every cycle, forever, with the channel scrolling itself. The trigger is
+> `newFromPeople` — non-bot messages only — counted separately from `scanned`
+> for exactly this reason.
+
+Posting comes **before** deleting the old copy, and the delete targets the bot's
+own message (which needs no *Manage Messages*, unlike pinning). If the delete
+fails the worst case is a visible duplicate; the other order would leave the
+channel with no panel at all. A 404 on the delete counts as success — someone
+removed it by hand, which is the desired state.
+
+A failed repost never fails the sync: the entries are already queued by then,
+and a cosmetic problem should not report the ingest as broken.
+
+`/watch-panel?key=` posts the first one, or puts it back if it gets deleted.
+`&drop=<id>,<id>` clears strays.
 
 ### How new posts get picked up
 

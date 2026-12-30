@@ -358,3 +358,153 @@ test("the panel stays inside Discord's component limits", () => {
   }
   assert.ok(p.content.length <= 2000, "message content cap");
 });
+
+// --- the sticky panel -------------------------------------------------------
+// Discord has no composer button, so the panel keeps moving to the bottom of
+// the channel instead. The trap: the panel is ITSELF a new message with a fresh
+// snowflake, so a repost triggered by "any new traffic" would trigger the next
+// repost, every cycle, forever -- the channel would scroll itself.
+
+function fakeDiscordRW(messages, { postFails = false, deleteFails = false } = {}) {
+  const calls = [];
+  let nextId = 9000;
+  const api = {
+    calls,
+    messages,
+    fetch: async (url, init = {}) => {
+      const method = init.method || "GET";
+      calls.push(method + " " + url);
+      if (method === "POST" && url.endsWith("/messages")) {
+        if (postFails) return { ok: false, status: 500, text: async () => "boom" };
+        const m = {
+          id: String(1519871786014085200n + BigInt(nextId++)),
+          content: "panel",
+          type: 0,
+          author: { username: "bot", bot: true },
+        };
+        messages.push(m);
+        return { ok: true, json: async () => m };
+      }
+      if (method === "DELETE") {
+        if (deleteFails) return { ok: false, status: 403 };
+        const id = url.split("/").pop();
+        const i = messages.findIndex((m) => m.id === id);
+        if (i >= 0) messages.splice(i, 1);
+        return { ok: true, status: 204 };
+      }
+      if (url.includes("/messages")) {
+        const u = new URL(url);
+        const after = u.searchParams.get("after");
+        let out = [...messages];
+        if (after) out = out.filter((m) => snowflakeCmp(m.id, after) > 0);
+        out.sort((a, b) => snowflakeCmp(b.id, a.id));
+        return { ok: true, json: async () => out.slice(0, +(u.searchParams.get("limit") || 50)) };
+      }
+      return { ok: true, text: async () => "<title>T - IMDb</title>" };
+    },
+  };
+  return api;
+}
+
+test("a human post moves the panel to the bottom", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscordRW([msg(1, "Sinners")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 1);
+  assert.ok(r.panel?.messageId, "the panel was reposted");
+  assert.equal(await mod.getPanelId(env, "chan"), r.panel.messageId);
+});
+
+test("the panel's own repost does NOT trigger another repost", async () => {
+  // The loop guard. Without it each cycle reposts because the last cycle's
+  // panel looks like new traffic, and the channel scrolls itself forever.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscordRW([msg(1, "Sinners")]);
+  await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+
+  const before = api.calls.filter((c) => c.startsWith("POST")).length;
+  const quiet = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(quiet.newFromPeople, 0, "the bot's own panel is not people posting");
+  assert.equal(quiet.panel, undefined, "no repost on a cycle with no human posts");
+  assert.equal(
+    api.calls.filter((c) => c.startsWith("POST")).length,
+    before,
+    "no further panel posts",
+  );
+});
+
+test("chatter still moves the panel, even though it queues nothing", async () => {
+  // The panel's job is to sit above the composer. Someone saying "lol" pushes
+  // it up even though it is not an entry, so it has to come back down.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscordRW([msg(1, "lol")]);
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 0);
+  assert.equal(r.newFromPeople, 1);
+  assert.ok(r.panel?.messageId, "still re-stuck");
+});
+
+test("the previous panel is removed so only one is ever live", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscordRW([msg(1, "Sinners")]);
+  const first = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  api.messages.push(msg(50, "Another One"));
+  const second = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.ok(second.panel?.messageId);
+  assert.notEqual(second.panel.messageId, first.panel.messageId);
+  const panels = api.messages.filter((m) => m.author?.bot);
+  assert.equal(panels.length, 1, "exactly one panel left in the channel");
+});
+
+test("posting the panel comes before deleting the old one", async () => {
+  // Order matters: if the delete ran first and the post then failed, the
+  // channel would be left with no panel at all. This way the worst case is a
+  // visible duplicate.
+  const { env, mod } = await freshEnv();
+  await mod.setPanelId(env, "chan", "111");
+  const api = fakeDiscordRW([]);
+  await mod.restickPanel(env, { channelId: "chan", token: "t", fetchImpl: api.fetch });
+  const postAt = api.calls.findIndex((c) => c.startsWith("POST"));
+  const delAt = api.calls.findIndex((c) => c.startsWith("DELETE"));
+  assert.ok(postAt >= 0 && delAt >= 0);
+  assert.ok(postAt < delAt, "post first, then delete");
+});
+
+test("a failed delete leaves the new panel in place rather than erroring", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setPanelId(env, "chan", "111");
+  const api = fakeDiscordRW([], { deleteFails: true });
+  const r = await mod.restickPanel(env, { channelId: "chan", token: "t", fetchImpl: api.fetch });
+  assert.ok(r.messageId, "the new panel still posted");
+  assert.equal(r.removedPrevious, false);
+  assert.equal(r.error, undefined);
+});
+
+test("a panel that someone deleted by hand is not treated as a failure", async () => {
+  const { env, mod } = await freshEnv();
+  await mod.setPanelId(env, "chan", "gone");
+  const api = {
+    fetch: async (url, init = {}) => {
+      if ((init.method || "GET") === "DELETE") return { ok: false, status: 404 };
+      return { ok: true, json: async () => ({ id: "new1" }) };
+    },
+  };
+  const r = await mod.restickPanel(env, { channelId: "chan", token: "t", fetchImpl: api.fetch });
+  assert.equal(r.removedPrevious, true, "404 means already gone, which is the desired state");
+});
+
+test("a failed panel post does not sink the ingest", async () => {
+  // The items are already queued by then; a cosmetic repost failing must not
+  // report the sync as broken.
+  const { env, mod } = await freshEnv();
+  await mod.setCursor(env, "chan", snow(0));
+  const api = fakeDiscordRW([msg(1, "Sinners")], { postFails: true });
+  const r = await mod.syncWatchChannel(env, { fetchImpl: api.fetch });
+  assert.equal(r.added, 1, "the entry still landed");
+  assert.equal(r.error, undefined, "the sync itself did not fail");
+  assert.match(r.panel.error, /500/);
+});
