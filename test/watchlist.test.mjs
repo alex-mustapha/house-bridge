@@ -124,7 +124,6 @@ test("the queue renders oldest first, numbered from the top", () => {
   const order = [...out.matchAll(/Film (\d)/g)].map((m) => m[1]);
   assert.deepEqual(order, ["0", "1", "2"], "position 1 is the longest-waiting");
   assert.match(out, /3 queued/);
-  assert.match(out, /Oldest first/);
 });
 
 test("a long queue is truncated with a count of the rest", () => {

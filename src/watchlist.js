@@ -251,6 +251,18 @@ export async function listWatch(env, { status = "queued", limit = 50 } = {}) {
   return results || [];
 }
 
+// Pull one at random out of the queue. The point of a FIFO is that there is
+// always a top, but the top is sometimes a documentary on a Friday night --
+// this is the escape hatch, and unlike `skip` it does not change the queue at
+// all, so passing on the random pick costs nothing. RANDOM() in SQL rather
+// than fetching and choosing in JS, so a long queue costs one row, not all.
+export async function randomWatch(env) {
+  await ensureWatchSchema(env);
+  return env.DB.prepare(
+    `SELECT * FROM watchlist WHERE status = 'queued' ORDER BY RANDOM() LIMIT 1`,
+  ).first();
+}
+
 export async function watchCounts(env) {
   await ensureWatchSchema(env);
   const { results } = await env.DB.prepare(
@@ -325,8 +337,7 @@ export function renderWatchlist(rows, { counts, now = new Date(), limit = 15 } =
   const head =
     `\u{1f3ac} **Watchlist** \u2014 ${counts?.queued ?? rows.length} queued` +
     (counts?.watching ? ` \u00b7 ${counts.watching} in progress` : "") +
-    (counts?.watched ? ` \u00b7 ${counts.watched} watched` : "") +
-    "\n_Oldest first \u2014 take from the top._";
+    (counts?.watched ? ` \u00b7 ${counts.watched} watched` : "");
   const lines = shown.map((r, i) => {
     const icon = KIND_ICON[r.kind] || "\u2022";
     const name = r.url ? `[${r.title}](${r.url})` : r.title;
@@ -519,6 +530,11 @@ export async function syncWatchChannel(env, opts = {}) {
   // silently -- the one failure this poll must not have.
   const ordered = [...msgs].sort((a, b) => snowflakeCmp(a.id, b.id));
   const humans = ordered.filter((m) => !m.author?.bot);
+  // Counted separately from `scanned` and used as the ONLY trigger for
+  // re-sticking the panel. The panel is itself a new message with a fresh
+  // snowflake, so reacting to all traffic would make each repost trigger the
+  // next one: a repost every cycle, forever, with the channel scrolling itself.
+  out.newFromPeople = humans.length;
   if (humans.length && humans.every((m) => !(m.content || "").trim())) {
     return {
       ...out,
@@ -568,6 +584,15 @@ export async function syncWatchChannel(env, opts = {}) {
   }
   await setCursor(env, channelId, lastProcessed, now);
   out.cursor = lastProcessed;
+  // Someone posted, so the panel is no longer at the bottom. Best-effort: the
+  // ingest has already succeeded and must not be reported as failed because a
+  // cosmetic repost did not land.
+  if (out.newFromPeople && opts.restick !== false) {
+    const r = await restickPanel(env, { channelId, token, fetchImpl, now }).catch((e) => ({
+      error: e?.message || String(e),
+    }));
+    out.panel = r?.error ? { error: r.error } : { messageId: r?.messageId };
+  }
   // `more` means we hit maxAdds with messages still unread; the next run picks
   // up from the cursor, so nothing is lost -- it just arrives a cycle later.
   out.more = out.added >= maxAdds && ordered.length > out.scanned;
@@ -645,3 +670,124 @@ export async function backfillWatchChannel(env, opts = {}) {
 //
 // Replies to these are EPHEMERAL: the channel is where links get pasted, and
 // filling it with the bot answering itself would bury the thing it is for.
+
+const PANEL_SCHEMA = `CREATE TABLE IF NOT EXISTS watch_panel (
+  channel_id TEXT PRIMARY KEY,
+  message_id TEXT,
+  posted_at TEXT
+)`;
+
+export async function ensurePanelSchema(env) {
+  await env.DB.prepare(PANEL_SCHEMA).run();
+}
+
+export async function getPanelId(env, channelId) {
+  await ensurePanelSchema(env);
+  const r = await env.DB.prepare(`SELECT message_id FROM watch_panel WHERE channel_id = ?`)
+    .bind(channelId)
+    .first();
+  return r?.message_id || null;
+}
+
+export async function setPanelId(env, channelId, messageId, now) {
+  await ensurePanelSchema(env);
+  await env.DB.prepare(
+    `INSERT INTO watch_panel (channel_id,message_id,posted_at) VALUES (?,?,?)
+     ON CONFLICT(channel_id) DO UPDATE SET message_id = excluded.message_id,
+                                           posted_at = excluded.posted_at`,
+  )
+    .bind(channelId, messageId, (now || new Date()).toISOString())
+    .run();
+}
+
+// Repost the panel so it is the LAST message in the channel, sitting directly
+// above the text field, then delete the previous copy. Discord has no
+// Slack-style composer button -- an app can only place itself in the chat
+// input, the two context menus, or an Activity -- so a message that keeps
+// moving to the bottom is the nearest thing there is.
+//
+// Deleting comes AFTER posting, and deletes the bot's OWN message, which needs
+// no Manage Messages (pinning did, which is why the pin failed). Posting first
+// means a failed delete leaves a duplicate rather than no panel at all.
+export async function restickPanel(env, opts = {}) {
+  const {
+    channelId = env.WATCHLIST_CHANNEL_ID,
+    token = env.DISCORD_BOT_TOKEN,
+    fetchImpl = fetch,
+    now,
+    // Extra message ids to remove alongside the tracked one. Only needed to
+    // clear up panels posted before the sticky bookkeeping existed.
+    alsoRemove = [],
+  } = opts;
+  if (!channelId || !token) return { error: "channel id or bot token missing" };
+  const auth = { Authorization: `Bot ${token}` };
+  const prev = await getPanelId(env, channelId);
+
+  const post = await fetchImpl(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify(panelPayload()),
+  });
+  if (!post.ok) {
+    return { error: `panel post ${post.status}: ${(await post.text()).slice(0, 200)}` };
+  }
+  const msg = await post.json();
+  await setPanelId(env, channelId, msg.id, now);
+
+  const kill = async (id) => {
+    const del = await fetchImpl(
+      `https://discord.com/api/v10/channels/${channelId}/messages/${id}`,
+      { method: "DELETE", headers: auth },
+    ).catch(() => null);
+    // 404 means someone already removed it by hand -- the desired state, not a
+    // failure.
+    return !!del && (del.ok || del.status === 404);
+  };
+  let removedPrevious = false;
+  if (prev) removedPrevious = await kill(prev);
+  const alsoRemoved = [];
+  for (const id of alsoRemove) {
+    if (id && id !== prev && id !== msg.id && (await kill(id))) alsoRemoved.push(id);
+  }
+  return { messageId: msg.id, removedPrevious, previous: prev, alsoRemoved };
+}
+
+export function panelPayload() {
+  return {
+    content:
+      "\u{1f3ac} **Watchlist**\n" +
+      "Paste a link or type a title in here and it joins the queue on its own.",
+    components: [
+      {
+        type: 1,
+        components: [
+          { type: 2, style: 3, label: "What's next", emoji: { name: "\u25b6\ufe0f" }, custom_id: "w:panel:next" },
+          { type: 2, style: 2, label: "Surprise me", emoji: { name: "\u{1f3b2}" }, custom_id: "w:panel:random" },
+          { type: 2, style: 1, label: "Show the queue", emoji: { name: "\u{1f4cb}" }, custom_id: "w:panel:list" },
+        ],
+      },
+    ],
+  };
+}
+
+// Take the panel down and post nothing in its place.
+export async function removePanel(env, opts = {}) {
+  const {
+    channelId = env.WATCHLIST_CHANNEL_ID,
+    token = env.DISCORD_BOT_TOKEN,
+    fetchImpl = fetch,
+    alsoRemove = [],
+  } = opts;
+  const auth = { Authorization: `Bot ${token}` };
+  const prev = await getPanelId(env, channelId);
+  const removed = [];
+  for (const id of [...new Set([prev, ...alsoRemove].filter(Boolean))]) {
+    const del = await fetchImpl(
+      `https://discord.com/api/v10/channels/${channelId}/messages/${id}`,
+      { method: "DELETE", headers: auth },
+    ).catch(() => null);
+    if (del && (del.ok || del.status === 404)) removed.push(id);
+  }
+  await setPanelId(env, channelId, null);
+  return { removed };
+}

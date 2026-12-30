@@ -104,3 +104,32 @@ test("the picker stays inside Discord's 25-option cap", () => {
 test("an empty queue offers no picker", () => {
   assert.deepEqual(watchPicker([]), []);
 });
+
+// --- the random pick ---------------------------------------------------------
+// A strict FIFO always has a top, but the top is sometimes a documentary on a
+// Friday night. This is the escape hatch -- and unlike `skip` it changes
+// nothing, so passing on the suggestion costs nothing.
+
+test("a random pick offers a reroll; the ordinary top item does not", () => {
+  const plain = watchCard(item());
+  const rolled = watchCard(item(), { random: true });
+  const ids = (c) => c.components.flatMap((r) => r.components.map((x) => x.custom_id));
+  assert.ok(!ids(plain).includes("w:reroll:_"), "no reroll on /watch next");
+  assert.ok(
+    ids(rolled).includes("w:reroll:_"),
+    "a random pick you do not fancy must be rerollable on the spot, or the dice button is useless",
+  );
+});
+
+test("a rerollable card still fits Discord's 5-row cap", () => {
+  const rolled = watchCard(item(), { random: true });
+  assert.ok(rolled.components.length <= 5, rolled.components.length);
+});
+
+test("the reroll does not lose the act buttons for the shown item", () => {
+  const rolled = watchCard(item(), { random: true });
+  const ids = rolled.components.flatMap((r) => r.components.map((x) => x.custom_id));
+  for (const want of ["w:watching:abc-123", "w:watched:abc-123", "w:skip:abc-123", "w:dropped:abc-123"]) {
+    assert.ok(ids.includes(want), want);
+  }
+});

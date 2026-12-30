@@ -43,7 +43,7 @@ import { flagChoreDetail, clearChoreDetail } from "./db.js";
 import {
   addWatch, listWatch, watchCounts, getWatch, setWatchStatus, skipWatch,
   renderWatchlist, firstUrl, titleFromUrl, hostLabel, waitedLabel, KIND_ICON,
-  syncWatchChannel, backfillWatchChannel,
+  syncWatchChannel, backfillWatchChannel, panelPayload, randomWatch,
 } from "./watchlist.js";
 
 const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -1545,14 +1545,26 @@ export function watchPicker(rows) {
 // One item, with buttons that name it. The URL is wrapped in <> as well as the
 // flag being set: the flag covers the message, the brackets are what stop a
 // link unfurling if this text is ever reused somewhere without flags.
-export function watchCard(item) {
+export function watchCard(item, { random = false } = {}) {
   const icon = KIND_ICON[item.kind] || "\u{1f3ac}";
+  const rows = watchButtons(item);
+  // A random pick that you do not fancy needs a reroll on the spot -- without
+  // one the only way to get another is to run the command again, which makes
+  // the dice button useless for the thing it is for.
+  if (random) {
+    rows.push({
+      type: 1,
+      components: [
+        { type: 2, style: 2, label: "Pick another", emoji: { name: "\u{1f3b2}" }, custom_id: "w:reroll:_" },
+      ],
+    });
+  }
   return {
     content:
       `${icon} **${item.title}**${item.url ? `\n<${item.url}>` : ""}\n` +
       `_Waiting since ${waitedLabel(item.added_at)}` +
       `${item.added_by ? `, added by ${item.added_by}` : ""}._`,
-    components: watchButtons(item),
+    components: rows,
     flags: NO_EMBEDS,
   };
 }
@@ -1629,12 +1641,15 @@ async function watchCommand(interaction, env, ctx) {
     });
   }
 
-  if (sub?.name === "next") {
+  if (sub?.name === "next" || sub?.name === "random") {
     return deferAndRun(interaction, ctx, async () => {
       await syncWatchChannel(env).catch(() => {});
-      const rows = await listWatch(env, { status: "queued", limit: 1 });
-      if (!rows.length) return "\u{1f3ac} Nothing queued.";
-      return watchCard(rows[0]);
+      const pick =
+        sub.name === "random"
+          ? await randomWatch(env)
+          : (await listWatch(env, { status: "queued", limit: 1 }))[0];
+      if (!pick) return "\u{1f3ac} Nothing queued.";
+      return watchCard(pick, { random: sub.name === "random" });
     });
   }
 
@@ -1694,6 +1709,57 @@ async function watchFromMessage(interaction, env, ctx) {
 
 async function watchComponent(interaction, env, ctx) {
   const [, action, id] = (interaction.data?.custom_id || "").split(":");
+
+  // The sticky panel's buttons. These answer EPHEMERALLY and leave the panel
+  // message alone -- the channel is where links get pasted, so the bot
+  // answering into it would bury the thing the channel is for. Everyone can
+  // press them and each sees their own reply.
+  //
+  // Both replies go through the same renderers as the slash command, so the
+  // panel gets the picker and the suppressed link previews rather than its own
+  // copy of either.
+  if (action === "panel") {
+    ctx?.waitUntil?.(
+      (async () => {
+        try {
+          if (id === "next" || id === "random") {
+            await syncWatchChannel(env).catch(() => {});
+            const pick =
+              id === "random"
+                ? await randomWatch(env)
+                : (await listWatch(env, { status: "queued", limit: 1 }))[0];
+            await editInteractionReply(
+              interaction,
+              pick ? watchCard(pick, { random: id === "random" }) : { content: "\u{1f3ac} Nothing queued." },
+            );
+            return;
+          }
+          await editInteractionReply(interaction, await watchListPayload(env, "queued", { sync: true }));
+        } catch (e) {
+          console.error("watch panel failed:", e);
+          await editInteractionReply(interaction, {
+            content: `\u26a0\ufe0f That didn't work: ${(e?.message || "").slice(0, 200)}`,
+          });
+        }
+      })(),
+    );
+    // Type 5 with the ephemeral flag: a NEW private reply, so the panel message
+    // itself is never edited and stays where it is.
+    return { type: 5, data: { flags: EPHEMERAL } };
+  }
+
+  if (action === "reroll") {
+    ctx?.waitUntil?.(
+      (async () => {
+        const pick = await randomWatch(env);
+        await editInteractionReply(
+          interaction,
+          pick ? watchCard(pick, { random: true }) : { content: "\u{1f3ac} Nothing queued." },
+        );
+      })().catch((e) => console.error("reroll failed:", e)),
+    );
+    return { type: 6 };
+  }
 
   // The queue's picker. The chosen id arrives in `values`, not the custom_id,
   // so this branch has to come before `id` is used for anything.

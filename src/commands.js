@@ -254,6 +254,11 @@ export const COMMANDS = [
       },
       {
         type: 1,
+        name: "random",
+        description: "Pick something at random, for when the top of the queue is not it",
+      },
+      {
+        type: 1,
         name: "sync",
         description: "Pull in anything posted to #watchlist that is not on the list yet",
         options: [
