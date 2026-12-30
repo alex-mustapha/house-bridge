@@ -323,7 +323,10 @@ hold. So this is a poll — but the poll is the *backstop*, not the mechanism:
 
 **`/watch`, `/watch next`, the panel buttons and the page all sync on read.**
 The only moment staleness is observable is when someone is looking at the list,
-and at that moment it is never stale. A `*/5` cron covers the rest.
+and at that moment it is never stale. A once-daily cron (23:17 UTC, so the panel
+is current before evening viewing) covers the rest, and **`/watch sync`** pulls
+everything posted since the last cursor on demand — which is the answer when a
+batch goes in at once.
 
 The cursor advances only as far as reading actually got, never to the newest
 message in a page — capping a run and then jumping the cursor would drop
