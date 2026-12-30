@@ -375,6 +375,8 @@ the real value** — it guards every mutating endpoint above.
 |---|---|
 | `GET /status?user=Alex` | JSON `{done, remaining, tasks, completed, streak}` for that person's chores due today/overdue. Omit `user` for the whole household. |
 | `GET /widget?user=Alex` | Styled auto-refreshing page for "Add to Home Screen". |
+| `GET /watchlist[?show=queued\|watching\|watched\|dropped]` | The watchlist page. Keyless to read; add `&key=` to get the action buttons. |
+| `POST /watchlist/act?key=` | `{"id":"...","to":"watching\|watched\|dropped\|skip"}` — what the page's buttons call. |
 | `GET /dashboard[?range=7\|30\|90\|365]` | Stats dashboard. Add `&user=<name>` for that person's private leisure panel — the shared link omits it entirely. |
 | `GET /cal/alex.ics` · `/cal/kristal.ics` · `/cal/unassigned.ics` | Calendar subscription feeds. |
 
@@ -414,6 +416,29 @@ Run both side by side.
 integration creates issues but not projects. Creating projects from Discord would
 use the same custom slash-command mechanism as `/tasks` below — ask if you want
 that command added.
+
+## Watchlist
+
+A standalone FIFO queue of films and shows — **nothing to do with chores**: not
+in the digest, not in the chore widget, not in the weekly balance, no Linear
+issue involved.
+
+| Command | What it does |
+|---|---|
+| **right-click a message → Apps → Add to watchlist** | Queues the link in that message. The main way in — keep pasting links in the channel as usual. |
+| `/watch` | The queue, oldest first, with buttons on the top item: ▶️ watching · ✅ watched · ⏭️ not tonight · ✖️ drop. |
+| `/watch add title: [url:] [kind:]` | Add by name. A link pasted into `title:` is used as the link. |
+| `/watch next` | Just the top item. |
+| `/watch list show:` | The watched / dropped / in-progress lists. |
+
+Page at `/watchlist`. Titles are fetched from the page when you give only a
+link; duplicates are reported rather than queued. **"Not tonight" moves the
+queue position but not `added_at`**, so the list keeps showing how long
+something has really been waiting. Full detail in
+[FEATURES.md → Watchlist](FEATURES.md#-watchlist-standalone).
+
+> The Worker cannot passively read the channel (no gateway connection), so new
+> links are not ingested automatically — the right-click is the mechanism.
 
 ## Discord slash commands
 
@@ -536,6 +561,8 @@ most-missed chores). It's well within D1's free tier (5 GB, 100k writes/day).
 | `src/db.js` | D1 analytics: snapshot, dashboard and `/stats` queries. |
 | `src/widgetpage.js` | The phone widget page (one big template literal — see CLAUDE.md). |
 | `src/dashboardpage.js` | The stats dashboard page. |
+| `src/watchlist.js` | The watchlist: D1 table, dedup, FIFO ordering, rendering. Standalone. |
+| `src/watchpage.js` | The watchlist page. Its own file — not part of the chore widget. |
 | `src/insights.js` | Monthly review rules — pure, all numbers computed here. |
 | `src/insightspost.js` | Renders the monthly post; optional Claude wording. |
 | `test/` | Unit suite — `npm test`. |

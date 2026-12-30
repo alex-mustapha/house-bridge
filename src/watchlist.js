@@ -1,0 +1,296 @@
+// The watchlist: a plain FIFO queue of films and shows to watch, kept in the
+// same D1 as the chore stats but deliberately NOTHING to do with chores. It
+// does not appear in the digest, the chore widget or the weekly balance, and
+// nothing here reads or writes a Linear issue. Its own table, its own command,
+// its own page.
+//
+// WHY A QUEUE AND NOT THE CHANNEL. Links already get thrown into a Discord
+// channel, which is a log: newest at the bottom, no order, nothing to take off
+// the top and no way to say "watched". The missing part was never capture, it
+// was state -- so this stores exactly the state a channel cannot: position,
+// and whether a thing is still outstanding.
+//
+// OLDEST FIRST, always. The top of the list is whatever has waited longest, so
+// the queue drains itself and nothing has to be curated. The cost is honest and
+// worth stating: a documentary added in March will surface on a Friday night
+// ahead of the thing added yesterday. `/watch skip` exists for that, and moves
+// an item to the BACK rather than deleting it.
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS watchlist (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  url TEXT,
+  url_norm TEXT,
+  kind TEXT,
+  added_by TEXT,
+  added_at TEXT NOT NULL,
+  queued_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  resolved_at TEXT,
+  resolved_by TEXT,
+  note TEXT
+)`;
+
+// `queued_at` is what the order is actually taken on, and it starts life equal
+// to `added_at`. Keeping them separate is what lets `skip` send something to
+// the back of the queue without lying about when it was added -- the list can
+// still say "added 3 weeks ago" next to an item you bumped this evening.
+
+let schemaReady = false;
+
+export async function ensureWatchSchema(env) {
+  if (schemaReady) return;
+  await env.DB.prepare(SCHEMA).run();
+  await env.DB.prepare(
+    `CREATE INDEX IF NOT EXISTS watchlist_status_queued ON watchlist (status, queued_at)`,
+  ).run();
+  // The dedup lookup is by normalized link, so it needs its own index -- without
+  // one every paste scans the table.
+  await env.DB.prepare(
+    `CREATE INDEX IF NOT EXISTS watchlist_url_norm ON watchlist (url_norm)`,
+  ).run();
+  schemaReady = true;
+}
+
+export const WATCH_STATUSES = ["queued", "watching", "watched", "dropped"];
+
+// --- adding ----------------------------------------------------------------
+
+// Strip the tracking junk and the protocol so the same link pasted from a phone
+// and from a desktop dedups against itself. Dropping the query wholesale would
+// break YouTube, where `?v=` IS the identity, so only known-noisy keys go.
+const JUNK_PARAMS = /^(utm_|fbclid$|gclid$|si$|ref$|ref_src$|feature$|_branch)/i;
+
+export function normalizeUrl(raw) {
+  if (!raw) return null;
+  let u;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  for (const k of [...u.searchParams.keys()]) {
+    if (JUNK_PARAMS.test(k)) u.searchParams.delete(k);
+  }
+  u.hash = "";
+  const host = u.host.replace(/^www\./, "");
+  const path = u.pathname.replace(/\/+$/, "");
+  const qs = u.searchParams.toString();
+  return `${host}${path}${qs ? `?${qs}` : ""}`;
+}
+
+export function firstUrl(text) {
+  const m = (text || "").match(/https?:\/\/[^\s<>()\[\]"']+/i);
+  return m ? m[0].replace(/[.,;:!?]+$/, "") : null;
+}
+
+// Pull a human title out of a pasted page. One subrequest, and a failure is not
+// an error -- the link still goes in the queue under its host, which is better
+// than refusing the add because a site was slow or blocked the fetch.
+const TITLE_TRIM = [
+  / - YouTube$/i,
+  / \| Rotten Tomatoes$/i,
+  / - IMDb$/i,
+  / \u2014 Letterboxd$/i,
+  / \| Letterboxd$/i,
+  / \| Netflix.*$/i,
+  / - Watch on Max$/i,
+  / \| Disney\+$/i,
+  / on Apple TV$/i,
+  / \| Prime Video$/i,
+];
+
+export function cleanTitle(raw) {
+  let t = (raw || "").replace(/\s+/g, " ").trim();
+  for (const re of TITLE_TRIM) t = t.replace(re, "").trim();
+  return t.slice(0, 200);
+}
+
+export async function titleFromUrl(url, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        // A generic client name on purpose: nothing about the household goes
+        // out with this request.
+        "User-Agent": "Mozilla/5.0 (compatible; watchlist-bot)",
+        Accept: "text/html,application/xhtml+xml",
+      },
+      redirect: "follow",
+    });
+    if (!res.ok) return null;
+    const html = (await res.text()).slice(0, 200000);
+    const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+    const tt = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const raw = og?.[1] || tt?.[1];
+    if (!raw) return null;
+    const decoded = raw
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;|&apos;|&rsquo;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&nbsp;/g, " ");
+    const cleaned = cleanTitle(decoded);
+    return cleaned || null;
+  } catch {
+    return null;
+  }
+}
+
+export function hostLabel(url) {
+  const n = normalizeUrl(url);
+  if (!n) return null;
+  return n.split("/")[0];
+}
+
+// Add one item. Returns { added, row, duplicate } -- `duplicate` is the row it
+// matched, so the caller can say "already in the queue, added 3 weeks ago by
+// Kristal" instead of silently doing nothing.
+export async function addWatch(env, { title, url, kind, addedBy, note, now }) {
+  await ensureWatchSchema(env);
+  const at = (now || new Date()).toISOString();
+  const norm = normalizeUrl(url);
+  const clean = cleanTitle(title) || hostLabel(url) || null;
+  if (!clean) return { added: false, row: null, duplicate: null, reason: "no title" };
+
+  // Dedup on the normalized link where there is one, else on the title. An
+  // ALREADY-WATCHED item still counts as a duplicate: re-adding something you
+  // finished is almost always a mistake, and saying so is more useful than
+  // quietly queueing it twice.
+  const dup = norm
+    ? await env.DB.prepare(`SELECT * FROM watchlist WHERE url_norm = ? LIMIT 1`)
+        .bind(norm)
+        .first()
+    : await env.DB.prepare(`SELECT * FROM watchlist WHERE LOWER(title) = ? LIMIT 1`)
+        .bind(clean.toLowerCase())
+        .first();
+  if (dup) return { added: false, row: dup, duplicate: dup };
+
+  const row = {
+    id: crypto.randomUUID(),
+    title: clean,
+    url: url || null,
+    url_norm: norm,
+    kind: kind || null,
+    added_by: addedBy || null,
+    added_at: at,
+    queued_at: at,
+    status: "queued",
+    resolved_at: null,
+    resolved_by: null,
+    note: note || null,
+  };
+  await env.DB.prepare(
+    `INSERT INTO watchlist (id,title,url,url_norm,kind,added_by,added_at,queued_at,status,note)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  )
+    .bind(
+      row.id, row.title, row.url, row.url_norm, row.kind,
+      row.added_by, row.added_at, row.queued_at, row.status, row.note,
+    )
+    .run();
+  return { added: true, row, duplicate: null };
+}
+
+// --- reading ---------------------------------------------------------------
+
+export async function listWatch(env, { status = "queued", limit = 50 } = {}) {
+  await ensureWatchSchema(env);
+  const q =
+    status === "all"
+      ? env.DB.prepare(`SELECT * FROM watchlist ORDER BY queued_at ASC LIMIT ?`).bind(limit)
+      : env.DB.prepare(
+          `SELECT * FROM watchlist WHERE status = ? ORDER BY queued_at ASC LIMIT ?`,
+        ).bind(status, limit);
+  const { results } = await q.all();
+  return results || [];
+}
+
+export async function watchCounts(env) {
+  await ensureWatchSchema(env);
+  const { results } = await env.DB.prepare(
+    `SELECT status, COUNT(*) AS n FROM watchlist GROUP BY status`,
+  ).all();
+  const out = { queued: 0, watching: 0, watched: 0, dropped: 0 };
+  for (const r of results || []) out[r.status] = r.n;
+  return out;
+}
+
+export async function getWatch(env, id) {
+  await ensureWatchSchema(env);
+  return env.DB.prepare(`SELECT * FROM watchlist WHERE id = ? LIMIT 1`).bind(id).first();
+}
+
+// --- changing state ---------------------------------------------------------
+
+export async function setWatchStatus(env, id, status, by, now) {
+  if (!WATCH_STATUSES.includes(status)) throw new Error(`bad status: ${status}`);
+  await ensureWatchSchema(env);
+  const at = (now || new Date()).toISOString();
+  // Going BACK to queued clears the resolution, so a mis-click doesn't leave a
+  // "watched by Alex" stamp on something sitting in the queue.
+  const resolved = status === "queued" || status === "watching" ? null : at;
+  const who = resolved ? by || null : null;
+  await env.DB.prepare(
+    `UPDATE watchlist SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?`,
+  )
+    .bind(status, resolved, who, id)
+    .run();
+  return getWatch(env, id);
+}
+
+// Send an item to the BACK of the queue. Only `queued_at` moves -- `added_at`
+// is left alone so the list can still show how long it has really been waiting,
+// which is the whole point of a FIFO you are allowed to skip.
+export async function skipWatch(env, id, now) {
+  await ensureWatchSchema(env);
+  await env.DB.prepare(`UPDATE watchlist SET queued_at = ? WHERE id = ? AND status = 'queued'`)
+    .bind((now || new Date()).toISOString(), id)
+    .run();
+  return getWatch(env, id);
+}
+
+export async function removeWatch(env, id) {
+  await ensureWatchSchema(env);
+  await env.DB.prepare(`DELETE FROM watchlist WHERE id = ?`).bind(id).run();
+}
+
+// --- rendering ---------------------------------------------------------------
+
+export function waitedLabel(addedAt, now = new Date()) {
+  if (!addedAt) return "";
+  const days = Math.floor((now - new Date(addedAt)) / 86400000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days}d ago`;
+  if (days < 60) return `${Math.floor(days / 7)}w ago`;
+  return `${Math.floor(days / 30)}mo ago`;
+}
+
+export const KIND_ICON = { movie: "\u{1f3ac}", show: "\u{1f4fa}", other: "\u{1f3b2}" };
+
+export function renderWatchlist(rows, { counts, now = new Date(), limit = 15 } = {}) {
+  if (!rows.length) {
+    return (
+      "\u{1f3ac} **Watchlist** \u2014 empty.\n" +
+      "Add something with `/watch add`, or right-click a link \u2192 Apps \u2192 Add to watchlist."
+    );
+  }
+  const shown = rows.slice(0, limit);
+  const head =
+    `\u{1f3ac} **Watchlist** \u2014 ${counts?.queued ?? rows.length} queued` +
+    (counts?.watching ? ` \u00b7 ${counts.watching} in progress` : "") +
+    (counts?.watched ? ` \u00b7 ${counts.watched} watched` : "") +
+    "\n_Oldest first \u2014 take from the top._";
+  const lines = shown.map((r, i) => {
+    const icon = KIND_ICON[r.kind] || "\u2022";
+    const name = r.url ? `[${r.title}](${r.url})` : r.title;
+    const meta = [r.added_by, waitedLabel(r.added_at, now)].filter(Boolean).join(", ");
+    const tail = meta ? ` \u2014 ${meta}` : "";
+    const mark = r.status === "watching" ? " \u25b6\ufe0f" : "";
+    return `\`${String(i + 1).padStart(2)}\` ${icon} ${name}${tail}${mark}`;
+  });
+  const more = rows.length > shown.length ? [`\n_+${rows.length - shown.length} more._`] : [];
+  return [head, "", ...lines, ...more].join("\n");
+}

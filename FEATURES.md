@@ -169,6 +169,79 @@ load-balancing.
 
 ---
 
+## 🎬 Watchlist (standalone)
+
+A FIFO queue of films and shows, so there is a top of the list to take from.
+**Deliberately separate from everything else here**: it is not in the digest,
+not in the chore widget, not in the weekly balance, and it touches no Linear
+issue. Its own table, its own command, its own page. The only thing it shares
+with the chore engine is the D1 binding.
+
+### Why not just the channel
+
+Links already get thrown into a Discord channel, and that works fine as
+*capture*. What a channel cannot do is hold **state**: it has no order, no top,
+and no way to say "watched". That is the whole gap this fills.
+
+### Adding things
+
+| How | When |
+|---|---|
+| **Right-click a message → Apps → Add to watchlist** | The main one. Paste links into the channel exactly as you do now; queueing is a second click. Credit goes to whoever **posted** the link, not whoever right-clicked. |
+| `/watch add title:` | Something with no link, or where you want to name it yourself. A link pasted into `title:` is picked up and used as the link. |
+
+Given a bare link and nothing else, the title is fetched from the page
+(`og:title`, else `<title>`, with site furniture like `- IMDb` trimmed). If that
+fetch fails the item is **still added**, under its hostname — losing the link
+would be worse than an ugly title.
+
+**Duplicates are reported, not queued.** Matching is on the normalized link
+(tracking params stripped, so the same film pasted from a phone and a laptop
+collapses to one), falling back to the title. Re-adding something already
+**watched** also reports — silently requeueing a film you finished is how you
+end up half an hour into it before realising.
+
+### Working through it
+
+`/watch` posts the queue, oldest first, with buttons acting on the **top item**
+— the only one you can act on without first saying which, which is the point of
+a queue:
+
+| Button | Effect |
+|---|---|
+| ▶️ **Watching this** | marks it in progress; stays visible |
+| ✅ **Watched** | out of the queue, stamped with who and when |
+| ⏭️ **Not tonight** | to the **back** of the queue, kept |
+| ✖️ **Drop** | off the list, not deleted |
+
+`/watch next` gives just the top item. `/watch list show:` views the watched,
+dropped or in-progress lists.
+
+> [!NOTE]
+> **Skip moves the position, not the history.** `queued_at` is what the order is
+> taken on; `added_at` never moves. So a skipped item goes to the back while the
+> list still says how long it has *really* been waiting — otherwise skipping
+> would quietly launder an item into looking new, and a strict FIFO you can
+> cheat is not a queue.
+
+### The page
+
+`/watchlist` — standalone, phone-friendly, tabs for queued / watching / watched
+/ dropped. Reading is **keyless** like `/widget` (a list of films gives nothing
+away); the action buttons only render when `?key=` is passed, so a bare link is
+safe to leave open on a tablet.
+
+### What it deliberately does not do
+
+- **No automatic ingest of the channel.** A Cloudflare Worker holds no gateway
+  connection, so it cannot passively watch for new messages. The right-click is
+  the answer, not a workaround.
+- **No ranking, no voting, no "mood".** Oldest first, and a skip button. The
+  honest cost: a documentary added in March surfaces on a Friday night ahead of
+  last night's add.
+
+---
+
 ## Cookbook — one of every kind
 
 Every recipe is a **real template**, copied verbatim, unless marked

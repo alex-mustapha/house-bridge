@@ -67,6 +67,8 @@ import { computeStats } from "./stats.js";
 import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
 import { renderWidgetPage } from "./widgetpage.js";
+import { renderWatchPage } from "./watchpage.js";
+import { listWatch, watchCounts, setWatchStatus, skipWatch } from "./watchlist.js";
 import { recordLeisure, autoLogLeisure } from "./leisure.js";
 import { choreMarks } from "./marks.js";
 
@@ -832,6 +834,39 @@ async function handleRequest(request, env, ctx) {
       return new Response(renderWidgetPage(user, status), {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
+    }
+    // --- watchlist (standalone; nothing to do with chores) -----------------
+    if (url.pathname === "/watchlist") {
+      // Keyless read, like /widget. A key in the query turns on the action
+      // buttons; a wrong one renders the list read-only rather than erroring,
+      // so a stale bookmark still shows you the queue.
+      const show = url.searchParams.get("show") || "queued";
+      const key = authed(url, env) ? url.searchParams.get("key") || "" : "";
+      const [rows, counts] = await Promise.all([
+        listWatch(env, { status: show, limit: 200 }),
+        watchCounts(env),
+      ]);
+      return new Response(renderWatchPage(rows, { status: show, counts, key }), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    if (url.pathname === "/watchlist/act") {
+      if (!authed(url, env)) return new Response("Not found", { status: 404 });
+      if (request.method !== "POST") return new Response("POST only", { status: 405 });
+      const { id, to } = await request.json().catch(() => ({}));
+      if (!id || !to) return new Response(JSON.stringify({ error: "id and to required" }), {
+        status: 400, headers: { "Content-Type": "application/json" },
+      });
+      try {
+        const row = to === "skip" ? await skipWatch(env, id) : await setWatchStatus(env, id, to, "web");
+        return new Response(JSON.stringify({ ok: true, item: row }), {
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        });
+      } catch (e) {
+        return new Response(JSON.stringify({ error: e?.message || String(e) }), {
+          status: 400, headers: { "Content-Type": "application/json" },
+        });
+      }
     }
     if (url.pathname === "/dashboard") {
       // Keyless stats dashboard (chore names + counts only). Refresh the D1

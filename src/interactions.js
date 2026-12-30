@@ -40,6 +40,10 @@ import { addPause, clearPauses, getActivePauses, getPauseHistory } from "./pause
 import { setWeight, clearWeight, listWeights } from "./weights.js";
 import { recordLeisure } from "./leisure.js";
 import { flagChoreDetail, clearChoreDetail } from "./db.js";
+import {
+  addWatch, listWatch, watchCounts, getWatch, setWatchStatus, skipWatch,
+  renderWatchlist, firstUrl, titleFromUrl, hostLabel, waitedLabel, KIND_ICON,
+} from "./watchlist.js";
 
 const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -124,6 +128,13 @@ export async function handleInteraction(interaction, env, ctx, dispatch) {
         return choreCommand(interaction, env, ctx);
       case "admin":
         return adminCommand(interaction, env, ctx, dispatch);
+      case "watch":
+        return watchCommand(interaction, env, ctx);
+      // The right-click entry. A MESSAGE command arrives as type 2 like any
+      // slash command, but its name is the human label and its payload is the
+      // whole message rather than named options.
+      case "Add to watchlist":
+        return watchFromMessage(interaction, env, ctx);
     }
   }
   return { type: 4, data: { content: "Unsupported command.", flags: EPHEMERAL } };
@@ -172,6 +183,11 @@ async function handleComponent(interaction, env, ctx) {
     );
     return { type: 6 }; // DEFERRED_UPDATE_MESSAGE
   }
+
+  // Watchlist buttons. Deliberately a separate prefix and a separate handler
+  // from the chore buttons: nothing here touches Linear, so it needs none of
+  // the caller-resolution or team plumbing the chore paths do.
+  if (cid.startsWith("w:")) return watchComponent(interaction, env, ctx);
 
   if (cid.startsWith("done:")) {
     const [, issueId, teamId] = cid.split(":");
@@ -1440,3 +1456,177 @@ async function runMenuAction(interaction, env, ctx, cid) {
     });
 }
 
+
+// ---------------------------------------------------------------------------
+// Watchlist. Standalone: no Linear, no chores, no digest. The only thing it
+// shares with the rest of the Worker is the D1 binding and this endpoint.
+// ---------------------------------------------------------------------------
+
+// Who clicked, in the household's own words. Falls back to the Discord display
+// name, because the watchlist has no reason to care about Linear user ids.
+function watchActor(env, interaction) {
+  const discordId = interaction.member?.user?.id || interaction.user?.id;
+  const byName = mentionMap(env.DISCORD_MENTIONS);
+  const mapped = Object.entries(byName).find(([, id]) => id === discordId)?.[0];
+  if (mapped) return mapped.charAt(0).toUpperCase() + mapped.slice(1);
+  return (
+    interaction.member?.nick ||
+    interaction.member?.user?.global_name ||
+    interaction.member?.user?.username ||
+    interaction.user?.global_name ||
+    interaction.user?.username ||
+    null
+  );
+}
+
+// The action row under the queue. Buttons act on the TOP item, because that is
+// the only one you can act on without first saying which -- the whole promise
+// of a queue is that you don't have to choose.
+function watchButtons(top) {
+  if (!top) return [];
+  return [
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: "Watching this", emoji: { name: "\u25b6\ufe0f" }, custom_id: `w:watching:${top.id}` },
+        { type: 2, style: 1, label: "Watched", emoji: { name: "\u2705" }, custom_id: `w:watched:${top.id}` },
+        { type: 2, style: 2, label: "Not tonight", emoji: { name: "\u23ed\ufe0f" }, custom_id: `w:skip:${top.id}` },
+        { type: 2, style: 4, label: "Drop", emoji: { name: "\u2716\ufe0f" }, custom_id: `w:dropped:${top.id}` },
+      ],
+    },
+  ];
+}
+
+async function watchListPayload(env, status = "queued") {
+  const [rows, counts] = await Promise.all([listWatch(env, { status }), watchCounts(env)]);
+  const content = renderWatchlist(rows, { counts });
+  // Only the live queue gets buttons -- there is nothing to act on in a list of
+  // things already watched.
+  return { content, components: status === "queued" ? watchButtons(rows[0]) : [] };
+}
+
+async function watchCommand(interaction, env, ctx) {
+  const sub = (interaction.data.options || [])[0];
+  const o = {};
+  for (const opt of sub?.options || []) o[opt.name] = opt.value;
+
+  if (sub?.name === "add") {
+    // A link pasted straight into `title:` is the common case, so take it from
+    // there rather than making the url option mandatory.
+    const url = o.url || firstUrl(o.title);
+    const typed = url && o.title && firstUrl(o.title) === url ? o.title.replace(url, "").trim() : o.title;
+    return deferAndRun(interaction, ctx, async () => {
+      // Only reach for the page title when the user gave nothing but a link.
+      const title = typed || (url ? await titleFromUrl(url) : null) || hostLabel(url) || o.title;
+      const r = await addWatch(env, {
+        title, url, kind: o.kind, addedBy: watchActor(env, interaction),
+      });
+      if (!r.added && r.duplicate) {
+        const d = r.duplicate;
+        const where =
+          d.status === "queued"
+            ? `already in the queue \u2014 added ${waitedLabel(d.added_at)}`
+            : `already on the list as **${d.status}**`;
+        return `\u{1f441}\ufe0f **${d.title}** is ${where}${d.added_by ? ` by ${d.added_by}` : ""}.`;
+      }
+      if (!r.added) return "\u26a0\ufe0f Nothing to add \u2014 give it a title or a link.";
+      const counts = await watchCounts(env);
+      const icon = KIND_ICON[r.row.kind] || "\u{1f3ac}";
+      return `${icon} Added **${r.row.title}** \u2014 #${counts.queued} in the queue.`;
+    });
+  }
+
+  if (sub?.name === "next") {
+    return deferAndRun(interaction, ctx, async () => {
+      const rows = await listWatch(env, { status: "queued", limit: 1 });
+      if (!rows.length) return "\u{1f3ac} Nothing queued.";
+      const t = rows[0];
+      const icon = KIND_ICON[t.kind] || "\u{1f3ac}";
+      return (
+        `${icon} **${t.title}**${t.url ? `\n${t.url}` : ""}\n` +
+        `_Waiting since ${waitedLabel(t.added_at)}${t.added_by ? `, added by ${t.added_by}` : ""}._`
+      );
+    });
+  }
+
+  // Default: the list.
+  const status = o.show || "queued";
+  ctx?.waitUntil?.(
+    (async () => {
+      try {
+        await editInteractionReply(interaction, await watchListPayload(env, status));
+      } catch (e) {
+        console.error("watch list failed:", e);
+        await editInteractionReply(interaction, `\u26a0\ufe0f Couldn't read the watchlist: ${(e?.message || "").slice(0, 200)}`);
+      }
+    })(),
+  );
+  return { type: 5 };
+}
+
+// Right-click \u2192 Apps \u2192 Add to watchlist. The message is handed over whole in
+// `data.resolved.messages`, so the link and the original poster both come for
+// free -- credit goes to whoever PASTED it, not whoever right-clicked.
+async function watchFromMessage(interaction, env, ctx) {
+  const id = interaction.data?.target_id;
+  const msg = interaction.data?.resolved?.messages?.[id];
+  const text = msg?.content || "";
+  const url = firstUrl(text);
+  if (!url) {
+    return {
+      type: 4,
+      data: {
+        content: "\u26a0\ufe0f No link in that message \u2014 use `/watch add` to queue it by name.",
+        flags: EPHEMERAL,
+      },
+    };
+  }
+  return deferAndRun(
+    interaction,
+    ctx,
+    async () => {
+      // Anything the poster typed around the link is a better title than the
+      // page's own, so prefer it.
+      const typed = text.replace(url, "").replace(/\s+/g, " ").trim();
+      const title = typed || (await titleFromUrl(url)) || hostLabel(url);
+      const poster =
+        msg?.author?.global_name || msg?.author?.username || watchActor(env, interaction);
+      const r = await addWatch(env, { title, url, addedBy: poster });
+      if (!r.added && r.duplicate) {
+        return `\u{1f441}\ufe0f **${r.duplicate.title}** is already on the list (${r.duplicate.status}).`;
+      }
+      if (!r.added) return "\u26a0\ufe0f Couldn't work out a title for that.";
+      const counts = await watchCounts(env);
+      return `\u{1f3ac} Added **${r.row.title}** \u2014 #${counts.queued} in the queue.`;
+    },
+    { ephemeral: true },
+  );
+}
+
+async function watchComponent(interaction, env, ctx) {
+  const [, action, id] = (interaction.data?.custom_id || "").split(":");
+  const by = watchActor(env, interaction);
+  ctx?.waitUntil?.(
+    (async () => {
+      try {
+        const item = await getWatch(env, id);
+        if (action === "skip") await skipWatch(env, id);
+        else await setWatchStatus(env, id, action, by);
+        // Rewrite the message in place so the queue the buttons act on is
+        // always the queue on screen. Without this the next click would hit an
+        // id that has already moved, which is how a FIFO with buttons goes
+        // wrong: the list says one thing and the button means another.
+        // `@original` on a COMPONENT interaction is the message the button sits on.
+        await editInteractionReply(interaction, await watchListPayload(env, "queued"));
+        if (item && (action === "watched" || action === "dropped")) {
+          const verb = action === "watched" ? "Watched" : "Dropped";
+          await followUp(interaction, `\u2705 ${verb} **${item.title}**${by ? ` \u2014 ${by}` : ""}.`);
+        }
+      } catch (e) {
+        console.error("watch component failed:", e);
+        await followUp(interaction, `\u26a0\ufe0f That didn't take: ${(e?.message || "").slice(0, 200)}`);
+      }
+    })(),
+  );
+  return { type: 6 }; // DEFERRED_UPDATE_MESSAGE
+}

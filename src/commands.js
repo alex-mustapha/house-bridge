@@ -203,4 +203,64 @@ export const COMMANDS = [
       { type: 1, name: "register", description: "Re-register slash commands after a deploy" },
     ],
   },
+  {
+    name: "watch",
+    description: "The watchlist \u2014 films and shows queued up, oldest first",
+    options: [
+      {
+        type: 1,
+        name: "list",
+        description: "Show the queue (default)",
+        options: [
+          {
+            type: 3,
+            name: "show",
+            description: "Which part of the list (default: still queued)",
+            required: false,
+            choices: [
+              { name: "Queued", value: "queued" },
+              { name: "In progress", value: "watching" },
+              { name: "Watched", value: "watched" },
+              { name: "Dropped", value: "dropped" },
+              { name: "Everything", value: "all" },
+            ],
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "add",
+        description: "Add something to the back of the queue",
+        options: [
+          { type: 3, name: "title", description: "What to watch \u2014 or paste a link here", required: true },
+          { type: 3, name: "url", description: "Link, if it is not already in the title", required: false },
+          {
+            type: 3,
+            name: "kind",
+            description: "Film or show (optional)",
+            required: false,
+            choices: [
+              { name: "Movie", value: "movie" },
+              { name: "Show", value: "show" },
+              { name: "Something else", value: "other" },
+            ],
+          },
+        ],
+      },
+      {
+        type: 1,
+        name: "next",
+        description: "What is at the top of the queue right now",
+      },
+    ],
+  },
+  // MESSAGE command (type 3): adds a right-click \u2192 Apps entry on any message, so
+  // a link pasted into the channel the usual way becomes a queue item in one
+  // click. This is the whole reason the feature does not need a new habit --
+  // and it only works because a context-menu invocation arrives at the same
+  // interactions endpoint as a slash command, which a Worker can serve.
+  {
+    name: "Add to watchlist",
+    type: 3,
+  },
 ];
