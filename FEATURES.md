@@ -213,22 +213,45 @@ films, and queued `lol`. Length is not what separates a title from chatter, so:
 Multi-line text that is not a list is dropped rather than queued whole: a wrong
 entry has to be noticed and dropped, a missing one can just be typed again.
 
-### No panel in the channel
+### The sticky panel
 
-Tried twice, removed. **Discord has no native sticky-to-bottom**: pins go to the
-pins list, and every bot that appears to anchor a message above the composer is
-deleting and reposting it. There is no quieter version of that, and the churn
-was not worth it for a watchlist.
+**Discord has no Slack-style composer button and no native sticky-to-bottom.**
+Its docs list "3 types of commands accessible in different interfaces: the chat
+input, a message's context menu, and a user's context menu"; the fourth type,
+`PRIMARY_ENTRY_POINT`, is the launcher button beside the text field but exists to
+launch an **Activity** (a full embedded iframe app) and its handler is only
+settable "for applications with the EMBEDDED flag". Pins go to the pins list, not
+the bottom — every bot that appears to anchor a message above the composer is
+deleting and reposting it.
 
-Its docs also rule out the Slack-style composer button: there are "3 types of
-commands accessible in different interfaces: the chat input, a message's context
-menu, and a user's context menu". The fourth type, `PRIMARY_ENTRY_POINT`, is the
-launcher button beside the text field, but it exists to launch an **Activity** (a
-full embedded iframe app) and its handler is only settable "for applications with
-the EMBEDDED flag".
+So that is what this does. The panel carries **What's next**, **Surprise me** and
+**Show the queue**, and is reposted whenever someone posts, so it sits directly
+above the text field. Components are keyed by `custom_id` rather than an
+interaction token, so they never expire. Replies are ephemeral — the channel is
+for links, not for the bot talking to itself — and go through the same renderers
+as the slash command, so the panel gets the picker and the suppressed previews
+rather than its own copy of either.
 
-So the ways in are `/watch` (Discord autocompletes it), the right-click menu, and
-the page — none of which put anything in the channel.
+> [!IMPORTANT]
+> **The panel is itself a new message**, with a fresh snowflake. Re-sticking on
+> "any new traffic" therefore makes each repost trigger the next one: a repost
+> every cycle, forever, with the channel scrolling itself. The trigger is
+> `newFromPeople` — non-bot messages only — counted separately from `scanned`
+> for exactly this reason.
+
+It is posted with **`SUPPRESS_NOTIFICATIONS`** (flag `4096`). The content is
+identical every time, so a notification for a repost is pure noise. The message
+still appears normally; it just does not notify.
+
+Posting comes **before** deleting the old copy, and the delete targets the bot's
+own message (which needs no *Manage Messages*, unlike pinning — which is why the
+pin failed and this does not). If the delete fails the worst case is a visible
+duplicate; the other order would leave the channel with no panel at all. A 404
+counts as success — someone removed it by hand, which is the desired state. A
+failed repost never fails the sync: the entries are already queued by then.
+
+`/watch-panel?key=` posts the first one or puts it back; `&remove=1` takes it
+down for good, `&drop=<id>,<id>` clears strays.
 
 ### Reading the queue
 
