@@ -32,11 +32,12 @@ account_id = "8b74b28235d1fb890e45422ca8edc2c7"
 # cadence affects is how soon the panel hops under a new post -- and /watch sync
 # does that on demand. So once a day is enough: 1 request/day rather than 288.
 #
-# 23:17 UTC is ~6:17pm Eastern, so the panel is current before evening viewing
-# rather than at 4am. Minute 17 rather than 0 because every cron on the platform
-# fires on the hour, making it the worst-contended slot, and Cloudflare promises
-# nothing about punctuality.
-crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *", "17 23 * * *"]
+# 13:30 UTC, i.e. 8:30am Eastern, alongside the morning digest.
+#
+# NOT "0 13 * * *", which is the digest's own trigger. scheduled() matches
+# WATCH_CRON by exact string and returns, so reusing that string would mean the
+# digest silently never ran again. Half past, so the two cannot collide.
+crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *", "30 13 * * *"]
 
 # Non-secret config. Secrets (API keys, webhook URLs) are set via
 # `wrangler secret put NAME` — see README.

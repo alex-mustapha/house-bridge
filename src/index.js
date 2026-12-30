@@ -79,7 +79,7 @@ const LEISURE_CRON = "0 2 * * *";
 // falls through to the digest-hour gate below, which returns early for anything
 // that is not 8am Eastern -- so the poll would silently never run. A test pins
 // the two together.
-const WATCH_CRON = "17 23 * * *";
+const WATCH_CRON = "30 13 * * *";
 // What time the digest should land, in Eastern. Cloudflare cron is UTC and
 // ignores daylight saving, so one trigger cannot hold a fixed local hour: the
 // old "0 10 * * *" was 6am all summer and quietly became 5am on Nov 1.

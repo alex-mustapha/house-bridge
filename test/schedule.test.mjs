@@ -288,3 +288,27 @@ test("every cron in wrangler.toml is one the scheduled handler recognises", asyn
   assert.equal(digest.length, 2, `expected 2 digest triggers, got ${JSON.stringify(digest)}`);
   for (const c of digest) assert.match(c, /^0 \d+ \* \* \*$/, c);
 });
+
+test("the watchlist cron cannot collide with a digest trigger", async () => {
+  // scheduled() matches WATCH_CRON by exact string and returns early, so if it
+  // were ever set to one of the digest's own trigger strings the digest would
+  // silently never run again. This is why it is 13:30 and not 13:00.
+  const fs = await import("node:fs");
+  const toml = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const crons = [...toml.match(/^crons\s*=\s*\[(.+)\]/m)[1].matchAll(/"([^"]+)"/g)].map(
+    (m) => m[1],
+  );
+  const src = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  const watch = /const WATCH_CRON = "([^"]+)"/.exec(src)[1];
+  const leisure = /const LEISURE_CRON = "([^"]+)"/.exec(src)[1];
+
+  assert.notEqual(watch, leisure, "watch and leisure share a trigger");
+  // Exactly one entry may equal WATCH_CRON: its own.
+  assert.equal(
+    crons.filter((c) => c === watch).length,
+    1,
+    `WATCH_CRON "${watch}" appears more than once in crons`,
+  );
+  // And it must not be an on-the-hour digest-shaped trigger.
+  assert.ok(!/^0 \d+ \* \* \*$/.test(watch), `WATCH_CRON "${watch}" looks like a digest trigger`);
+});
