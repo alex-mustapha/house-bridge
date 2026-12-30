@@ -254,3 +254,37 @@ test("weekday labels keep an interval chore on the calendar", () => {
   );
   assert.equal(shape.rolling, false, "a weekday label means the calendar decides");
 });
+
+// --- the cron strings have to agree with wrangler.toml -----------------------
+// The watchlist trigger is matched by its EXACT cron string before the
+// digest-hour gate. If the constant and the config drift apart, the trigger
+// falls through to that gate, which returns early for anything that is not 8am
+// Eastern -- so the poll silently never runs and posts just stop being picked
+// up, with nothing in the logs saying why.
+
+test("every cron in wrangler.toml is one the scheduled handler recognises", async () => {
+  const fs = await import("node:fs");
+  const toml = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const line = toml.match(/^crons\s*=\s*\[(.+)\]/m);
+  assert.ok(line, "crons not found in wrangler.toml");
+  const crons = [...line[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+
+  const src = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+  const named = Object.fromEntries(
+    [...src.matchAll(/const (WATCH_CRON|LEISURE_CRON) = "([^"]+)"/g)].map((m) => [m[1], m[2]]),
+  );
+  assert.ok(named.WATCH_CRON, "WATCH_CRON not found");
+  assert.ok(named.LEISURE_CRON, "LEISURE_CRON not found");
+
+  for (const key of ["WATCH_CRON", "LEISURE_CRON"]) {
+    assert.ok(
+      crons.includes(named[key]),
+      `${key} is "${named[key]}" but wrangler.toml has ${JSON.stringify(crons)}`,
+    );
+  }
+  // Everything else must be a digest trigger, i.e. land on a whole hour UTC --
+  // those are the ones the 8am-Eastern gate is for.
+  const digest = crons.filter((c) => !Object.values(named).includes(c));
+  assert.equal(digest.length, 2, `expected 2 digest triggers, got ${JSON.stringify(digest)}`);
+  for (const c of digest) assert.match(c, /^0 \d+ \* \* \*$/, c);
+});

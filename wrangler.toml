@@ -24,12 +24,14 @@ account_id = "8b74b28235d1fb890e45422ca8edc2c7"
 # 02:00 UTC = 10pm EDT / 9pm EST the PREVIOUS evening — the leisure backstop,
 # which gives the day that is ending a verdict if nobody logged one. Computed
 # in Eastern, so it always lands on the correct calendar day either side of DST.
-# */5 picks up anything posted in #watchlist. Discord has no HTTP event for
+# Every minute picks up anything posted in #watchlist. Discord has no HTTP event for
 # channel messages -- only the Gateway, which needs a persistent socket a
 # request-scoped Worker cannot hold -- so this is a poll. It is a BACKSTOP
 # rather than the main path: /watch and the watchlist page sync on read, so the
-# list is current whenever anyone actually looks at it.
-crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *", "*/5 * * * *"]
+# list is current whenever anyone actually looks at it. A minute is Cloudflare's
+# floor; anything faster needs a Gateway socket, which a Worker cannot hold.
+# 1440 runs/day against a 100,000/day allowance.
+crons = ["0 12 * * *", "0 13 * * *", "0 2 * * *", "* * * * *"]
 
 # Non-secret config. Secrets (API keys, webhook URLs) are set via
 # `wrangler secret put NAME` — see README.
