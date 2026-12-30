@@ -957,3 +957,74 @@ export async function retryTitles(env, opts = {}) {
   }
   return { checked: stale.length, fixed };
 }
+
+// --- discovery ---------------------------------------------------------------
+// Top-rated films over a year range, for browsing rather than for the queue.
+// Rated, not "popular": TMDB's popularity score tracks recent page views, so it
+// answers "what is being talked about this week", which is the opposite of what
+// you want when hunting for something you missed.
+//
+// vote_count floor matters as much as the sort. Without it the top of a
+// by-rating list is obscure titles with eleven perfect votes.
+export async function topRated(env, opts = {}) {
+  const key = env.TMDB_API_KEY;
+  if (!key) return { error: "no TMDB_API_KEY" };
+  const fetchImpl = opts.fetchImpl || fetch;
+  const from = opts.from ?? 2022;
+  const to = opts.to ?? 2026;
+  const minVotes = opts.minVotes ?? 800;
+  const pages = opts.pages ?? 3;
+  const isJwt = /^ey[\w-]*\./.test(key);
+
+  const seen = new Map();
+  for (let year = from; year <= to; year += 1) {
+    for (let page = 1; page <= pages; page += 1) {
+      const u =
+        "https://api.themoviedb.org/3/discover/movie" +
+        `?primary_release_year=${year}&sort_by=vote_average.desc` +
+        `&vote_count.gte=${minVotes}&include_adult=false&language=en-US&page=${page}` +
+        (isJwt ? "" : `&api_key=${encodeURIComponent(key)}`);
+      let res;
+      try {
+        res = await fetchImpl(u, {
+          headers: {
+            Accept: "application/json",
+            ...(isJwt ? { Authorization: `Bearer ${key}` } : {}),
+          },
+        });
+      } catch {
+        break;
+      }
+      if (!res.ok) break;
+      const j = await res.json();
+      for (const m of j?.results || []) {
+        if (!m?.title) continue;
+        seen.set(m.id, {
+          title: m.title,
+          year: (m.release_date || "").slice(0, 4),
+          score: m.vote_average,
+          votes: m.vote_count,
+        });
+      }
+      if ((j?.results || []).length < 20) break;
+    }
+  }
+
+  // Mark what is already known, so the list answers "what did I miss" rather
+  // than just "what is good". Matched on normalised title, since discover does
+  // not return IMDb ids and fetching them per film would be 100 subrequests.
+  await ensureWatchSchema(env);
+  const mine = (await env.DB.prepare("SELECT title, status FROM watchlist").all()).results || [];
+  const norm = (t) =>
+    String(t || "")
+      .toLowerCase()
+      .replace(/\s*\(\d{4}\)\s*$/, "")
+      .replace(/[^a-z0-9]+/g, "");
+  const have = new Map(mine.map((r) => [norm(r.title), r.status]));
+
+  const rows = [...seen.values()]
+    .sort((a, b) => b.score - a.score || b.votes - a.votes)
+    .slice(0, opts.limit ?? 100)
+    .map((r) => ({ ...r, have: have.get(norm(r.title)) || null }));
+  return { count: rows.length, rows };
+}

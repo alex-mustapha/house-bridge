@@ -205,7 +205,7 @@ export const COMMANDS = [
   },
   {
     name: "watch",
-    description: "The watchlist \u2014 films and shows queued up, oldest first",
+    description: "The watchlist \u2014 films and shows queued up",
     options: [
       {
         type: 1,

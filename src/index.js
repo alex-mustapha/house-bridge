@@ -68,7 +68,7 @@ import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
 import { renderWidgetPage } from "./widgetpage.js";
 import { renderWatchPage } from "./watchpage.js";
-import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel, restickPanel, removePanel, setPanelId, letterboxdCsv } from "./watchlist.js";
+import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel, restickPanel, removePanel, setPanelId, letterboxdCsv, topRated } from "./watchlist.js";
 import { recordLeisure, autoLogLeisure } from "./leisure.js";
 import { choreMarks } from "./marks.js";
 
@@ -79,7 +79,7 @@ const LEISURE_CRON = "0 2 * * *";
 // falls through to the digest-hour gate below, which returns early for anything
 // that is not 8am Eastern -- so the poll would silently never run. A test pins
 // the two together.
-const WATCH_CRON = "*/5 * * * *";
+const WATCH_CRON = "17 * * * *";
 // What time the digest should land, in Eastern. Cloudflare cron is UTC and
 // ignores daylight saving, so one trigger cannot hold a fixed local hour: the
 // old "0 10 * * *" was 6am all summer and quietly became 5am on Nov 1.
@@ -848,6 +848,20 @@ async function handleRequest(request, env, ctx) {
     // Letterboxd-format CSV. `?kind=diary` exports what has been WATCHED, with
     // dates, which is what turns the house list into a Letterboxd profile
     // rather than just a backlog.
+    if (url.pathname === "/watch-discover") {
+      if (!authed(url, env)) return new Response("Not found", { status: 404 });
+      const n = (k, d) => Number(url.searchParams.get(k) || d);
+      const out = await topRated(env, {
+        from: n("from", 2022),
+        to: n("to", 2026),
+        minVotes: n("votes", 800),
+        limit: n("limit", 100),
+      });
+      return new Response(JSON.stringify(out, null, 2), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+
     if (url.pathname === "/watchlist.csv") {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
       const kind = url.searchParams.get("kind") === "diary" ? "diary" : "watchlist";

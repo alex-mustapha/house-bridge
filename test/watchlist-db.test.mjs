@@ -249,3 +249,133 @@ test("the retry is capped so it cannot blow the subrequest budget", async () => 
   assert.ok(calls <= 6, `made ${calls} requests, expected at most 6`);
   assert.ok(calls >= 3, `made only ${calls} requests`);
 });
+
+// --- discovery ---------------------------------------------------------------
+
+function fakeDiscover(pages) {
+  // pages: { "2022": [ {id,title,release_date,vote_average,vote_count}, ... ] }
+  return async (url) => {
+    const u = String(url);
+    const year = /primary_release_year=(\d+)/.exec(u)?.[1];
+    const page = Number(/[?&]page=(\d+)/.exec(u)?.[1] || 1);
+    const all = pages[year] || [];
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ results: page === 1 ? all : [] }),
+    };
+  };
+}
+
+const film = (id, title, year, score, votes = 2000) => ({
+  id,
+  title,
+  release_date: `${year}-06-01`,
+  vote_average: score,
+  vote_count: votes,
+});
+
+test("results are ranked by rating across the whole range", async () => {
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "abc";
+  const out = await mod.topRated(env, {
+    from: 2022,
+    to: 2023,
+    fetchImpl: fakeDiscover({
+      2022: [film(1, "Lower", 2022, 7.1), film(2, "Highest", 2022, 9.0)],
+      2023: [film(3, "Middle", 2023, 8.0)],
+    }),
+  });
+  assert.deepEqual(
+    out.rows.map((r) => r.title),
+    ["Highest", "Middle", "Lower"],
+  );
+});
+
+test("a film already on the list is flagged with its status", async () => {
+  // This is the whole point of the endpoint: "what did I miss", not "what is
+  // good". Matched on normalised title, since discover returns no IMDb id.
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "abc";
+  await mod.addWatch(env, { title: "Project Hail Mary (2026)", now: days(0) });
+  const out = await mod.topRated(env, {
+    from: 2026,
+    to: 2026,
+    fetchImpl: fakeDiscover({ 2026: [film(9, "Project Hail Mary", 2026, 8.6)] }),
+  });
+  assert.equal(out.rows[0].have, "queued");
+});
+
+test("title matching ignores case, punctuation and the stored year", async () => {
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "abc";
+  await mod.addWatch(env, { title: "Spider-Man: Across the Spider-Verse (2023)", now: days(0) });
+  const out = await mod.topRated(env, {
+    from: 2023,
+    to: 2023,
+    fetchImpl: fakeDiscover({ 2023: [film(10, "Spider Man Across the SpiderVerse", 2023, 8.3)] }),
+  });
+  assert.equal(out.rows[0].have, "queued");
+});
+
+test("something not on the list is not flagged", async () => {
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "abc";
+  await mod.addWatch(env, { title: "Something Else (2024)", now: days(0) });
+  const out = await mod.topRated(env, {
+    from: 2022,
+    to: 2022,
+    fetchImpl: fakeDiscover({ 2022: [film(11, "Tar", 2022, 7.5)] }),
+  });
+  assert.equal(out.rows[0].have, null);
+});
+
+test("the vote floor is sent, so the top is not obscure perfect scores", async () => {
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "abc";
+  let seen = "";
+  await mod.topRated(env, {
+    from: 2022,
+    to: 2022,
+    minVotes: 800,
+    fetchImpl: async (url) => {
+      seen = String(url);
+      return { ok: true, status: 200, json: async () => ({ results: [] }) };
+    },
+  });
+  assert.match(seen, /vote_count\.gte=800/);
+  assert.match(seen, /sort_by=vote_average\.desc/);
+  // Popularity would answer "what is being talked about this week", which is
+  // the opposite of the question being asked.
+  assert.ok(!seen.includes("popularity"), seen);
+});
+
+test("no key means no requests and a clear error", async () => {
+  const { env, mod } = await freshEnv();
+  delete env.TMDB_API_KEY;
+  let called = false;
+  const out = await mod.topRated(env, {
+    fetchImpl: async () => {
+      called = true;
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  assert.match(out.error, /TMDB_API_KEY/);
+  assert.equal(called, false);
+});
+
+test("a v4 token never reaches the discover URL either", async () => {
+  const { env, mod } = await freshEnv();
+  env.TMDB_API_KEY = "eyJhbGciOiJIUzI1NiJ9.payload.sig";
+  let seen = null;
+  await mod.topRated(env, {
+    from: 2022,
+    to: 2022,
+    fetchImpl: async (url, init) => {
+      seen = { url: String(url), init };
+      return { ok: true, status: 200, json: async () => ({ results: [] }) };
+    },
+  });
+  assert.ok(!seen.url.includes("eyJ"), "token leaked into the URL");
+  assert.match(seen.init.headers.Authorization, /^Bearer eyJ/);
+});

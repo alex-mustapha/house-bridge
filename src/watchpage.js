@@ -100,7 +100,7 @@ export function renderWatchPage(rows, { status = "queued", counts = {}, key = ""
 
   const sub =
     status === "queued"
-      ? "Oldest first \u2014 take from the top."
+      ? ""
       : TABS.find((t) => t[0] === status)?.[1] || "";
 
   // The inline script uses string concatenation rather than template literals
