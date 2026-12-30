@@ -378,7 +378,6 @@ the real value** — it guards every mutating endpoint above.
 | `GET /watchlist[?show=queued\|watching\|watched\|dropped]` | The watchlist page. Keyless to read; add `&key=` to get the action buttons. |
 | `POST /watchlist/act?key=` | `{"id":"...","to":"watching\|watched\|dropped\|skip"}` — what the page's buttons call. |
 | `GET /watch-sync?key=` | Pull new `#watchlist` posts now. Add `&backfill=1&limit=100` to import history. |
-| `GET /watch-panel?key=` | (Re)post the sticky button panel in `#watchlist`. `&drop=<id>` clears strays. |
 | `GET /dashboard[?range=7\|30\|90\|365]` | Stats dashboard. Add `&user=<name>` for that person's private leisure panel — the shared link omits it entirely. |
 | `GET /cal/alex.ics` · `/cal/kristal.ics` · `/cal/unassigned.ics` | Calendar subscription feeds. |
 
@@ -440,11 +439,10 @@ queue position but not `added_at`**, so the list keeps showing how long
 something has really been waiting. Full detail in
 [FEATURES.md → Watchlist](FEATURES.md#-watchlist-standalone).
 
-A **sticky panel** sits at the bottom of `#watchlist` with **What's next** /
-**Show the queue** buttons, reposting itself whenever someone posts so it stays
-directly above the text field. (Discord has no composer button — an app can
-only place itself in the chat input, the two context menus, or an Activity.)
-`/watch-panel?key=` posts the first one or puts it back.
+Nothing is posted into the channel: Discord has no sticky-to-bottom and no
+composer button, so the ways in are `/watch`, the right-click menu, and the page.
+`/watch` shows the queue with a **picker** — choosing an item opens its card,
+where each button names what it acts on. All replies suppress link previews.
 
 > Needs Discord's **Message Content** privileged intent (Bot → Privileged
 > Gateway Intents). Without it Discord returns messages with empty `content` and

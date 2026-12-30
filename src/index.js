@@ -68,7 +68,7 @@ import { byDayFromIssues, choreStreak, STREAK_WINDOW_DAYS } from "./streak.js";
 import { verifyDiscordSignature, handleInteraction } from "./interactions.js";
 import { renderWidgetPage } from "./widgetpage.js";
 import { renderWatchPage } from "./watchpage.js";
-import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel, restickPanel, setPanelId } from "./watchlist.js";
+import { listWatch, watchCounts, setWatchStatus, skipWatch, syncWatchChannel, backfillWatchChannel } from "./watchlist.js";
 import { recordLeisure, autoLogLeisure } from "./leisure.js";
 import { choreMarks } from "./marks.js";
 
@@ -837,23 +837,6 @@ async function handleRequest(request, env, ctx) {
       });
     }
     // --- watchlist (standalone; nothing to do with chores) -----------------
-    // (Re)post the sticky panel at the bottom of #watchlist. Normally this
-    // happens by itself whenever someone posts; this endpoint is for the first
-    // one, and for putting it back if it gets deleted.
-    if (url.pathname === "/watch-panel") {
-      if (!authed(url, env)) return new Response("Not found", { status: 404 });
-      // `adopt` lets an already-posted panel be handed over to the sticky
-      // bookkeeping so the next repost removes it instead of orphaning it.
-      const adopt = url.searchParams.get("adopt");
-      const channel = url.searchParams.get("channel") || env.WATCHLIST_CHANNEL_ID;
-      if (adopt) await setPanelId(env, channel, adopt);
-      const drop = (url.searchParams.get("drop") || "").split(",").filter(Boolean);
-      const r = await restickPanel(env, { channelId: channel, alsoRemove: drop });
-      return new Response(JSON.stringify(r, null, 2), {
-        status: r?.error ? 400 : 200,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    }
     if (url.pathname === "/watch-sync") {
       if (!authed(url, env)) return new Response("Not found", { status: 404 });
       const r = url.searchParams.get("backfill")

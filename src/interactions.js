@@ -43,7 +43,7 @@ import { flagChoreDetail, clearChoreDetail } from "./db.js";
 import {
   addWatch, listWatch, watchCounts, getWatch, setWatchStatus, skipWatch,
   renderWatchlist, firstUrl, titleFromUrl, hostLabel, waitedLabel, KIND_ICON,
-  syncWatchChannel, backfillWatchChannel, panelPayload,
+  syncWatchChannel, backfillWatchChannel,
 } from "./watchlist.js";
 
 const WD = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -60,6 +60,10 @@ function dayHeader(ymd, today) {
 }
 
 const EPHEMERAL = 64; // interaction response flag: only the caller sees it
+// SUPPRESS_EMBEDS. Discord unfurls MASKED links too, not just bare ones, so a
+// queue of fifteen films rendered fifteen poster cards and filled the screen --
+// the list became unreadable at exactly the length where a list matters.
+export const NO_EMBEDS = 4;
 
 function hexToBytes(hex) {
   const bytes = new Uint8Array(hex.length / 2);
@@ -1483,19 +1487,74 @@ function watchActor(env, interaction) {
 // The action row under the queue. Buttons act on the TOP item, because that is
 // the only one you can act on without first saying which -- the whole promise
 // of a queue is that you don't have to choose.
-function watchButtons(top) {
-  if (!top) return [];
+// Buttons for ONE named item. They used to hang off the bottom of the whole
+// queue, where they read as "skip" and "drop" with no indication of what --
+// nothing had been selected, so the only way to know they meant the top row was
+// to have written them. Every button now carries the title it acts on.
+export function watchButtons(item) {
+  if (!item) return [];
+  // Discord caps a button label at 80 characters; the verb has to survive, so
+  // the title is what gets trimmed.
+  const tag = (verb) => {
+    const room = 80 - verb.length - 3;
+    const t = item.title.length > room ? item.title.slice(0, room - 1) + "\u2026" : item.title;
+    return `${verb} \u00b7 ${t}`;
+  };
   return [
     {
       type: 1,
       components: [
-        { type: 2, style: 3, label: "Watching this", emoji: { name: "\u25b6\ufe0f" }, custom_id: `w:watching:${top.id}` },
-        { type: 2, style: 1, label: "Watched", emoji: { name: "\u2705" }, custom_id: `w:watched:${top.id}` },
-        { type: 2, style: 2, label: "Not tonight", emoji: { name: "\u23ed\ufe0f" }, custom_id: `w:skip:${top.id}` },
-        { type: 2, style: 4, label: "Drop", emoji: { name: "\u2716\ufe0f" }, custom_id: `w:dropped:${top.id}` },
+        { type: 2, style: 3, label: tag("Watching"), emoji: { name: "\u25b6\ufe0f" }, custom_id: `w:watching:${item.id}` },
+        { type: 2, style: 1, label: tag("Watched"), emoji: { name: "\u2705" }, custom_id: `w:watched:${item.id}` },
+      ],
+    },
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 2, label: tag("Not tonight"), emoji: { name: "\u23ed\ufe0f" }, custom_id: `w:skip:${item.id}` },
+        { type: 2, style: 4, label: tag("Drop"), emoji: { name: "\u2716\ufe0f" }, custom_id: `w:dropped:${item.id}` },
       ],
     },
   ];
+}
+
+// The queue gets a PICKER instead of buttons: with more than one row on screen
+// there is no such thing as an unambiguous "drop" button. Choosing an item
+// opens its own card, where the buttons name it.
+export function watchPicker(rows) {
+  if (!rows.length) return [];
+  return [
+    {
+      type: 1,
+      components: [
+        {
+          type: 3, // string select
+          custom_id: "w:pick:_",
+          placeholder: "Pick one to update\u2026",
+          options: rows.slice(0, 25).map((r, i) => ({
+            label: `${i + 1}. ${r.title}`.slice(0, 100),
+            value: r.id,
+            description: [r.added_by, waitedLabel(r.added_at)].filter(Boolean).join(" \u00b7 ").slice(0, 100) || undefined,
+          })),
+        },
+      ],
+    },
+  ];
+}
+
+// One item, with buttons that name it. The URL is wrapped in <> as well as the
+// flag being set: the flag covers the message, the brackets are what stop a
+// link unfurling if this text is ever reused somewhere without flags.
+export function watchCard(item) {
+  const icon = KIND_ICON[item.kind] || "\u{1f3ac}";
+  return {
+    content:
+      `${icon} **${item.title}**${item.url ? `\n<${item.url}>` : ""}\n` +
+      `_Waiting since ${waitedLabel(item.added_at)}` +
+      `${item.added_by ? `, added by ${item.added_by}` : ""}._`,
+    components: watchButtons(item),
+    flags: NO_EMBEDS,
+  };
 }
 
 async function watchListPayload(env, status = "queued", { sync = false } = {}) {
@@ -1507,7 +1566,11 @@ async function watchListPayload(env, status = "queued", { sync = false } = {}) {
   const content = renderWatchlist(rows, { counts });
   // Only the live queue gets buttons -- there is nothing to act on in a list of
   // things already watched.
-  return { content, components: status === "queued" ? watchButtons(rows[0]) : [] };
+  return {
+    content,
+    components: status === "queued" ? watchPicker(rows) : [],
+    flags: NO_EMBEDS,
+  };
 }
 
 async function watchCommand(interaction, env, ctx) {
@@ -1571,12 +1634,7 @@ async function watchCommand(interaction, env, ctx) {
       await syncWatchChannel(env).catch(() => {});
       const rows = await listWatch(env, { status: "queued", limit: 1 });
       if (!rows.length) return "\u{1f3ac} Nothing queued.";
-      const t = rows[0];
-      const icon = KIND_ICON[t.kind] || "\u{1f3ac}";
-      return (
-        `${icon} **${t.title}**${t.url ? `\n${t.url}` : ""}\n` +
-        `_Waiting since ${waitedLabel(t.added_at)}${t.added_by ? `, added by ${t.added_by}` : ""}._`
-      );
+      return watchCard(rows[0]);
     });
   }
 
@@ -1637,45 +1695,27 @@ async function watchFromMessage(interaction, env, ctx) {
 async function watchComponent(interaction, env, ctx) {
   const [, action, id] = (interaction.data?.custom_id || "").split(":");
 
-  // The pinned panel's buttons. These answer EPHEMERALLY and leave the pinned
-  // message untouched -- the channel is where links get pasted, so the bot
-  // answering into it would bury the thing the channel is for. Everyone can
-  // press them and each sees their own reply.
-  if (action === "panel") {
+  // The queue's picker. The chosen id arrives in `values`, not the custom_id,
+  // so this branch has to come before `id` is used for anything.
+  if (action === "pick") {
+    const chosen = interaction.data?.values?.[0];
     ctx?.waitUntil?.(
       (async () => {
         try {
-          if (id === "next") {
-            await syncWatchChannel(env).catch(() => {});
-            const rows = await listWatch(env, { status: "queued", limit: 1 });
-            if (!rows.length) {
-              await editInteractionReply(interaction, { content: "\u{1f3ac} Nothing queued." });
-              return;
-            }
-            const t = rows[0];
-            const icon = KIND_ICON[t.kind] || "\u{1f3ac}";
-            await editInteractionReply(interaction, {
-              content:
-                `${icon} **${t.title}**${t.url ? `\n${t.url}` : ""}\n` +
-                `_Waiting since ${waitedLabel(t.added_at)}` +
-                `${t.added_by ? `, added by ${t.added_by}` : ""}._`,
-              components: watchButtons(t),
-            });
-            return;
-          }
-          const payload = await watchListPayload(env, "queued", { sync: true });
-          await editInteractionReply(interaction, payload);
+          const item = await getWatch(env, chosen);
+          await editInteractionReply(
+            interaction,
+            item
+              ? watchCard(item)
+              : { content: "\u26a0\ufe0f That one is no longer on the list.", components: [] },
+          );
         } catch (e) {
-          console.error("watch panel failed:", e);
-          await editInteractionReply(interaction, {
-            content: `\u26a0\ufe0f That didn't work: ${(e?.message || "").slice(0, 200)}`,
-          });
+          console.error("watch pick failed:", e);
+          await followUp(interaction, "\u26a0\ufe0f Couldn't open that one.");
         }
       })(),
     );
-    // Type 5 with the ephemeral flag: a NEW private reply, so the pinned
-    // message is never edited and stays where it is.
-    return { type: 5, data: { flags: EPHEMERAL } };
+    return { type: 6 }; // replace the list with that item's card
   }
 
   const by = watchActor(env, interaction);

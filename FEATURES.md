@@ -213,41 +213,45 @@ films, and queued `lol`. Length is not what separates a title from chatter, so:
 Multi-line text that is not a list is dropped rather than queued whole: a wrong
 entry has to be noticed and dropped, a missing one can just be typed again.
 
-### The sticky panel
+### No panel in the channel
 
-Discord has **no Slack-style composer button**. Its docs are explicit that there
-are "3 types of commands accessible in different interfaces: the chat input, a
-message's context menu, and a user's context menu". There is a fourth type,
-`PRIMARY_ENTRY_POINT`, which *is* the app-launcher button beside the text
-field — but it exists to launch an app's **Activity** (a full embedded iframe
-app), and its handler field is only settable "for applications with the EMBEDDED
-flag". So an app cannot put a plain button next to the composer.
+Tried twice, removed. **Discord has no native sticky-to-bottom**: pins go to the
+pins list, and every bot that appears to anchor a message above the composer is
+deleting and reposting it. There is no quieter version of that, and the churn
+was not worth it for a watchlist.
 
-The nearest thing is a message that keeps moving to the bottom. The panel
-carries **What's next** and **Show the queue**, and is reposted whenever someone
-posts in the channel, so it sits directly above the text field. Components are
-keyed by `custom_id` rather than an interaction token, so they never expire.
-Replies are ephemeral — the channel is for links, not for the bot talking to
-itself.
+Its docs also rule out the Slack-style composer button: there are "3 types of
+commands accessible in different interfaces: the chat input, a message's context
+menu, and a user's context menu". The fourth type, `PRIMARY_ENTRY_POINT`, is the
+launcher button beside the text field, but it exists to launch an **Activity** (a
+full embedded iframe app) and its handler is only settable "for applications with
+the EMBEDDED flag".
 
-> [!IMPORTANT]
-> **The panel is itself a new message**, with a fresh snowflake. Re-sticking on
-> "any new traffic" therefore makes each repost trigger the next one: a repost
-> every cycle, forever, with the channel scrolling itself. The trigger is
-> `newFromPeople` — non-bot messages only — counted separately from `scanned`
-> for exactly this reason.
+So the ways in are `/watch` (Discord autocompletes it), the right-click menu, and
+the page — none of which put anything in the channel.
 
-Posting comes **before** deleting the old copy, and the delete targets the bot's
-own message (which needs no *Manage Messages*, unlike pinning). If the delete
-fails the worst case is a visible duplicate; the other order would leave the
-channel with no panel at all. A 404 on the delete counts as success — someone
-removed it by hand, which is the desired state.
+### Reading the queue
 
-A failed repost never fails the sync: the entries are already queued by then,
-and a cosmetic problem should not report the ingest as broken.
+`/watch` prints the queue with a **picker**, not buttons. Buttons on a list of
+fifteen read as "Not tonight" and "Drop" with nothing selected — the only way to
+know they meant the top row was to have written the code. Choosing from the
+picker opens that item's own card, where every button names it:
 
-`/watch-panel?key=` posts the first one, or puts it back if it gets deleted.
-`&drop=<id>,<id>` clears strays.
+```
+✅ Watched · Brotherhood of the Wolf (2002)
+```
+
+Labels cap at 80 characters in Discord, so a long title is trimmed and the verb
+always survives — an over-long label makes the whole row fail to render rather
+than degrade.
+
+> [!NOTE]
+> Every watchlist reply sets **`SUPPRESS_EMBEDS`** (flag `4`). Discord unfurls
+> *masked* links too, not just bare ones, so a queue of fifteen films rendered
+> fifteen poster cards and filled the screen — the list became unreadable at
+> exactly the length where having a list matters. Single-item cards also wrap
+> the URL in `<…>`, so the text stays safe if it is reused where the flag is not
+> set.
 
 ### How new posts get picked up
 
