@@ -140,3 +140,68 @@ test("an empty queue says how to fill it", () => {
   assert.match(out, /empty/i);
   assert.match(out, /watch add/);
 });
+
+// --- IMDb ------------------------------------------------------------------
+// IMDb is what actually gets pasted into #watchlist, and it serves bots a 202
+// with an EMPTY body -- not a 403 -- so `res.ok` is true and a plain scrape
+// looks like a page with no title. Left to the hostname fallback the queue read
+// "imdb.com, imdb.com, imdb.com".
+
+import { imdbIdFromUrl, titleFromImdb } from "../src/watchlist.js";
+
+test("an IMDb title id is pulled out of any of its URL shapes", () => {
+  assert.equal(imdbIdFromUrl("https://www.imdb.com/title/tt0237534/?_ssoLoop=1"), "tt0237534");
+  assert.equal(imdbIdFromUrl("https://m.imdb.com/title/tt31450459"), "tt31450459");
+  assert.equal(imdbIdFromUrl("https://imdb.com/title/tt14173636/?ref_=fn_t_1"), "tt14173636");
+  assert.equal(imdbIdFromUrl("https://letterboxd.com/film/sinners/"), null);
+});
+
+test("an IMDb id resolves to a title and year", async () => {
+  const fake = async () => ({
+    ok: true,
+    json: async () => ({
+      results: { bindings: [{ label: { value: "Digger" }, year: { value: "2026" } }] },
+    }),
+  });
+  assert.equal(await titleFromImdb("tt31450459", fake), "Digger (2026)");
+});
+
+test("a title with no release year still resolves", async () => {
+  const fake = async () => ({
+    ok: true,
+    json: async () => ({ results: { bindings: [{ label: { value: "Untitled Thing" } }] } }),
+  });
+  assert.equal(await titleFromImdb("tt1", fake), "Untitled Thing");
+});
+
+test("anything that is not a real IMDb id is refused without a request", async () => {
+  // Also what keeps the SPARQL query injection-free -- the id is interpolated.
+  let called = false;
+  const spy = async () => ((called = true), { ok: true, json: async () => ({}) });
+  for (const bad of ['tt1" . } INJECT {', "nope", "", null]) {
+    assert.equal(await titleFromImdb(bad, spy), null, String(bad));
+  }
+  assert.equal(called, false, "no request should go out for a malformed id");
+});
+
+test("an IMDb link Wikidata does not know still falls back to a scrape", async () => {
+  // A brand-new title may not be in Wikidata yet; the scrape is still worth a go
+  // before giving up on the hostname.
+  const calls = [];
+  const fake = async (u) => {
+    calls.push(u);
+    if (u.includes("wikidata")) return { ok: true, json: async () => ({ results: { bindings: [] } }) };
+    return { ok: true, text: async () => "<title>Some Film - IMDb</title>" };
+  };
+  assert.equal(await titleFromUrl("https://www.imdb.com/title/tt9/", fake), "Some Film");
+  assert.equal(calls.length, 2, "tries Wikidata first, then the page");
+});
+
+test("IMDb's empty 202 is not mistaken for a title", async () => {
+  // The exact live failure: 200-family status, zero-length body.
+  const fake = async (u) =>
+    u.includes("wikidata")
+      ? { ok: true, json: async () => ({ results: { bindings: [] } }) }
+      : { ok: true, text: async () => "" };
+  assert.equal(await titleFromUrl("https://www.imdb.com/title/tt9/", fake), null);
+});

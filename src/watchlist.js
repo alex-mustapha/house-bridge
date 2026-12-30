@@ -107,7 +107,51 @@ export function cleanTitle(raw) {
   return t.slice(0, 200);
 }
 
+// IMDb serves bots a 202 with an EMPTY body -- not a 403, so `res.ok` is true
+// and a naive scrape looks like a page with no title. Since IMDb is the main
+// thing actually pasted into #watchlist, falling back to the hostname made the
+// queue read "imdb.com, imdb.com, imdb.com", which is useless.
+//
+// Wikidata resolves an IMDb id to a title with no API key and no signup
+// (property P345 is the IMDb id), including titles released this year. Only the
+// id goes out -- nothing about the household.
+export function imdbIdFromUrl(url) {
+  const m = (url || "").match(/imdb\.com\/title\/(tt\d+)/i);
+  return m ? m[1] : null;
+}
+
+export async function titleFromImdb(id, fetchImpl = fetch) {
+  if (!/^tt\d+$/.test(id || "")) return null; // also keeps the query injection-free
+  const query =
+    `SELECT ?label ?year WHERE { ?item wdt:P345 "${id}". ?item rdfs:label ?label. ` +
+    `FILTER(LANG(?label)='en') OPTIONAL { ?item wdt:P577 ?d. BIND(YEAR(?d) AS ?year) } } LIMIT 1`;
+  try {
+    const res = await fetchImpl(
+      "https://query.wikidata.org/sparql?query=" + encodeURIComponent(query),
+      {
+        headers: {
+          Accept: "application/sparql-results+json",
+          "User-Agent": "watchlist-bot",
+        },
+      },
+    );
+    if (!res.ok) return null;
+    const b = (await res.json())?.results?.bindings?.[0];
+    if (!b?.label?.value) return null;
+    const year = b.year?.value;
+    return cleanTitle(year ? `${b.label.value} (${year})` : b.label.value);
+  } catch {
+    return null;
+  }
+}
+
 export async function titleFromUrl(url, fetchImpl = fetch) {
+  const imdb = imdbIdFromUrl(url);
+  if (imdb) {
+    const byId = await titleFromImdb(imdb, fetchImpl);
+    if (byId) return byId;
+    // fall through: a title Wikidata has not got yet is still worth a scrape
+  }
   try {
     const res = await fetchImpl(url, {
       headers: {
